@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Profynix Technology — Automatic Pre-Commit Anti-Drift Gate
+# Installed automatically by profynix-init into every repository (.githooks/pre-commit).
+set -euo pipefail
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM || true)
+[ -z "$STAGED" ] && exit 0
+
+# 1. Block .github/workflows/ (OpenShip is the sole CI executor)
+if echo "$STAGED" | grep -qE '^\.github/workflows/'; then
+  echo "❌ [Profynix Anti-Drift] Do not create .github/workflows/*.yml." >&2
+  echo "   OpenShip (.openship/workflows/) is the sole CI/CD authority." >&2
+  exit 1
+fi
+
+# 2. Validate .openship/workflows/*.yml syntax & rules
+for wf in $(echo "$STAGED" | grep -E '^\.openship/workflows/.*\.ya?ml$' || true); do
+  [ -f "$wf" ] || continue
+  python3 - "$wf" <<'PY'
+import sys, yaml
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+data = yaml.safe_load(txt)
+if not isinstance(data, dict) or "jobs" not in data:
+    sys.exit(f"❌ [Profynix Anti-Drift] {p}: invalid OpenShip workflow YAML.")
+
+# Disallow runner toolchain download actions (toolchains are pre-baked in ci-runner image)
+non_comment = "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
+for banned in ("actions/setup-node", "subosito/flutter-action", "actions/upload-artifact", "actions/download-artifact"):
+    if banned in non_comment:
+        sys.exit(f"❌ [Profynix Anti-Drift] {p}: '{banned}' is prohibited. Use the preinstalled runner toolchain.")
+
+# Quality gate workflows (ci.yml / mobile-ci.yml) must be manual-only (workflow_dispatch) so they never block deploys
+if p.endswith(("/ci.yml", "/mobile-ci.yml")):
+    triggers = data.get("on", data.get(True)) or {}
+    if isinstance(triggers, dict) and ("push" in triggers or "pull_request" in triggers):
+        sys.exit(f"❌ [Profynix Anti-Drift] {p}: CI Quality Gate workflows must be manual-only (on: workflow_dispatch) so they never delay or block deployments.")
+PY
+done
+
+# 3. Block hardcoded secrets in staged source files
+SECRET_RE='sk_live_[0-9A-Za-z]{10,}|sk_test_[0-9A-Za-z]{10,}|AKIA[0-9A-Z]{16}|ghp_[0-9A-Za-z]{36}|xox[baprs]-[0-9A-Za-z-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[^A-Za-z0-9+/=]*[A-Za-z0-9+/=]{40,}'
+for f in $STAGED; do
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.md|*.lock|*.png|*.jpg|*.ttf|*.woff*|.githooks/*|*test*) continue ;;
+  esac
+  if grep -qE "$SECRET_RE" "$f" 2>/dev/null; then
+    echo "❌ [Profynix Security] Potential hardcoded secret detected in staged file: $f" >&2
+    echo "   Store all secrets in Infisical vault." >&2
+    exit 1
+  fi
+done
+
+exit 0
