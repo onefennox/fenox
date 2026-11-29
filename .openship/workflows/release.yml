@@ -1,0 +1,72 @@
+# Fenox Build — automatic deploy to the development server after a push to main.
+# Runtime stays on development because the phones and ADB server are local to it.
+name: Fenox Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".agents/**"
+      - ".claude/**"
+      - ".opencode/**"
+      - ".githooks/**"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - ".openship/workflows/ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: fenox-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Pull, build & restart Fenox on development
+    runs-on: [self-hosted, openship, ci]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf .git
+          git init -q
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY:-onefennox/fenox}.git"
+          git fetch --depth=1 origin "${GITHUB_SHA:-main}"
+          git checkout -qf FETCH_HEAD
+      - name: Deploy to development
+        run: |
+          set -euo pipefail
+          ssh -i /root/.ssh/openship-deploy \
+            -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            root@100.122.126.8 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          sudo -u onefennox -H bash -lc '
+            set -euo pipefail
+            export XDG_RUNTIME_DIR=/run/user/1000
+            export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+            cd /home/onefennox/Projects/fenox
+            git fetch origin main
+            git merge --ff-only origin/main
+            HASH=$(find web -type f -not -path '*/node_modules/*' -not -path '*/.next/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+            STATE="$HOME/.cache/fenox-web.hash"
+            if [ "$HASH" = "$(cat "$STATE" 2>/dev/null || true)" ]; then
+              echo "web unchanged - nothing to rebuild"
+              exit 0
+            fi
+            cd web
+            npm ci --prefer-offline --no-audit --no-fund >/dev/null || npm install --prefer-offline --no-audit --no-fund >/dev/null
+            npm run build >/dev/null
+            mkdir -p "$HOME/.cache" && printf '%s' "$HASH" > "$STATE"
+            systemctl --user restart fenox.service
+            for i in $(seq 1 20); do
+              curl -fsS http://127.0.0.1:8787/ >/dev/null && exit 0
+              sleep 1
+            done
+            echo "Fenox did not become healthy" >&2
+            exit 1
+          '
+          REMOTE
