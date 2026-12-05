@@ -82,6 +82,43 @@ body {
   box-sizing: border-box;
 }
 
+/* Theme-aware scrollbars everywhere: thin, quiet and consistent with the
+   current surface tokens instead of the browser default white gutter. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-subtle) 62%, transparent) transparent;
+  scrollbar-gutter: stable;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-subtle) 62%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-subtle) 62%, transparent);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-muted) 78%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 /*
  * Tabular figures in anything numeric — sizes, hashes, counts, timers — so
  * digits line up and a value updating in place does not shift sideways.
@@ -111,13 +148,15 @@ body {
 }
 
 .scroll-thin::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 .scroll-thin::-webkit-scrollbar-thumb {
   background: var(--color-border-strong);
-  border-radius: 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
 }
 
 .scroll-thin::-webkit-scrollbar-track {

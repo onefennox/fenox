@@ -41,6 +41,9 @@ class ProjectUpdate(BaseModel):
     socket_local: str | None = None
     socket_remote: str | None = None
     additional_ports: list[str] | str | None = None
+    web_hostname: str | None = None
+    web_port: str | None = None
+    extra_defines: list[str] | str | None = None
     backend_path: str | None = None
     backend_cmd: str | None = None
 
@@ -103,6 +106,8 @@ def update_project(request: Request, project_id: str, body: ProjectUpdate) -> di
         changes["path"] = str(Path(str(changes["path"])).expanduser())
     if isinstance(changes.get("additional_ports"), str):
         changes["additional_ports"] = [p.strip() for p in changes["additional_ports"].split(",") if p.strip()]
+    if isinstance(changes.get("extra_defines"), str):
+        changes["extra_defines"] = [value.strip() for value in changes["extra_defines"].splitlines() if value.strip()]
     if body.backend_path or body.backend_cmd:
         backend = dict(entry.get("backend") or {})
         if body.backend_path:

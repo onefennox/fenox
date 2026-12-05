@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
+  ArrowUpDown,
+  CheckCircle2,
+  Clock3,
   Folder,
   FolderKanban,
+  FolderOpen,
   Hammer,
+  Layers,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -41,12 +42,11 @@ import {
   Field,
   Input,
   Modal,
+  Select,
   SkeletonRows,
-  Tooltip,
 } from "@/components/ui";
-import { forgetProject, rememberProject, useRecentProjects } from "@/hooks/useRecentProjects";
+import { forgetProject, rememberProject } from "@/hooks/useRecentProjects";
 import { cn, timeAgo } from "@/lib/format";
-import { useUi } from "@/lib/ui-state";
 import { toast } from "@/lib/toast";
 
 /** Build actions for one project, behind a button so the row stays a row. */
@@ -87,7 +87,7 @@ function BuildMenu({ project, disabled }: { project: string; disabled?: boolean 
   );
 }
 
-function ProjectRow({
+function ProjectCard({
   name,
   project,
   last,
@@ -115,80 +115,103 @@ function ProjectRow({
   };
 
   return (
-    <div className="group flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-[var(--color-panel-hover)]">
-      <button
-        onClick={() => pin.mutate(!project.pinned)}
-        disabled={pin.isPending}
-        title={project.pinned ? "Unpin" : "Pin to the top"}
-        className={cn(
-          "shrink-0 cursor-pointer rounded-[var(--radius-sm)] p-1 transition-colors",
-          project.pinned
-            ? "text-[var(--color-accent)]"
-            : "text-[var(--color-subtle)] opacity-0 group-hover:opacity-100 hover:text-[var(--color-text)]",
-        )}
-      >
-        {project.pinned ? <Pin size={13} /> : <PinOff size={13} />}
-      </button>
-
-      <button onClick={open} className="min-w-0 flex-1 cursor-pointer text-left">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{name}</span>
-          {project.package ? <Badge tone="accent">{project.package}</Badge> : null}
+    <Card className="group flex h-full min-h-52 flex-col p-4 transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-panel-hover)]">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+          <FolderKanban size={19} />
         </div>
-        <p className="truncate text-[11px] text-[var(--color-subtle)]">{project.path}</p>
-      </button>
-
-      <div className="flex shrink-0 items-center gap-2">
-        {last ? (
-          <span
-            className="hidden items-center gap-1.5 sm:flex"
-            title={`${last.artifact_name} · ${timeAgo(last.started_at)}`}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <button onClick={open} className="truncate text-left text-sm font-semibold hover:text-[var(--color-accent)]">
+              {name}
+            </button>
+            {project.pinned ? <Pin size={12} className="shrink-0 text-[var(--color-accent)]" /> : null}
+          </div>
+          <div className="mt-1 truncate text-[11px] text-[var(--color-subtle)]" title={project.path}>
+            {project.path}
+          </div>
+          {project.package ? (
+            <div className="mt-2">
+              <Badge tone="accent">{project.package}</Badge>
+            </div>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            onClick={() => pin.mutate(!project.pinned)}
+            disabled={pin.isPending}
+            title={project.pinned ? "Unpin" : "Pin to the top"}
+            className={cn(
+              "cursor-pointer rounded-[var(--radius-sm)] p-1 transition-colors",
+              project.pinned
+                ? "text-[var(--color-accent)]"
+                : "text-[var(--color-subtle)] opacity-0 group-hover:opacity-100 hover:text-[var(--color-text)]",
+            )}
           >
-            <BuildStatus status={last.status} />
-            <span className="tnum text-[11px] text-[var(--color-subtle)]">{timeAgo(last.started_at)}</span>
-          </span>
-        ) : (
-          <span className="hidden text-[11px] text-[var(--color-subtle)] sm:inline">never built</span>
-        )}
+            {project.pinned ? <Pin size={13} /> : <PinOff size={13} />}
+          </button>
+          <Menu
+            label={`Actions for ${name}`}
+            buttonVariant="ghost"
+            buttonSize="icon"
+            buttonClassName="text-[var(--color-subtle)]"
+            widthClass="w-44"
+            items={[
+              {
+                id: "pin",
+                label: project.pinned ? "Unpin" : "Pin to top",
+                icon: project.pinned ? <PinOff size={13} /> : <Pin size={13} />,
+                onSelect: () => pin.mutate(!project.pinned),
+              },
+              {
+                id: "configure",
+                label: "Configure",
+                icon: <Settings2 size={13} />,
+                onSelect: open,
+              },
+              {
+                id: "remove",
+                label: "Remove",
+                icon: <Trash2 size={13} />,
+                danger: true,
+                onSelect: onRemove,
+              },
+            ]}
+          >
+            <MoreHorizontal size={15} />
+          </Menu>
+        </div>
+      </div>
 
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5">
+          <p className="text-[10px] font-medium tracking-wide text-[var(--color-subtle)] uppercase">Last build</p>
+          <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+            {last ? <BuildStatus status={last.status} /> : <Clock3 size={12} className="text-[var(--color-subtle)]" />}
+            <span className="truncate text-[11px] text-[var(--color-muted)]">
+              {last ? timeAgo(last.started_at) : "Not built yet"}
+            </span>
+          </div>
+        </div>
+        <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5">
+          <p className="text-[10px] font-medium tracking-wide text-[var(--color-subtle)] uppercase">Backend</p>
+          <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+            <Layers size={12} className="text-[var(--color-subtle)]" />
+            <span className="truncate text-[11px] text-[var(--color-muted)]">
+              {project.api_remote ? "Local + Production" : project.api_local ? "Local" : "Not configured"}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-auto flex items-center gap-2 pt-4">
         <BuildMenu project={name} />
-
-        <Button size="sm" variant="ghost" onClick={open}>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={open}>
+          <FolderOpen size={13} />
           Open
         </Button>
-
-        <Menu
-          label={`Actions for ${name}`}
-          buttonVariant="ghost"
-          buttonSize="icon"
-          buttonClassName="text-[var(--color-subtle)]"
-          widthClass="w-44"
-          items={[
-            {
-              id: "pin",
-              label: project.pinned ? "Unpin" : "Pin to top",
-              icon: project.pinned ? <PinOff size={13} /> : <Pin size={13} />,
-              onSelect: () => pin.mutate(!project.pinned),
-            },
-            {
-              id: "configure",
-              label: "Configure",
-              icon: <Settings2 size={13} />,
-              onSelect: open,
-            },
-            {
-              id: "remove",
-              label: "Remove",
-              icon: <Trash2 size={13} />,
-              danger: true,
-              onSelect: onRemove,
-            },
-          ]}
-        >
-          <MoreHorizontal size={15} />
-        </Menu>
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -196,7 +219,6 @@ export function ProjectsPage() {
   const queryClient = useQueryClient();
   const projects = useQuery({ queryKey: keys.projects, queryFn: listProjects });
   const builds = useQuery({ queryKey: keys.builds, queryFn: () => listBuilds(), refetchInterval: 8000 });
-  const recent = useRecentProjects();
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -204,8 +226,7 @@ export function ProjectsPage() {
   const [removeName, setRemoveName] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [filter, setFilter] = useState("");
-  const revealed = useUi((state) => state.projectsRevealed);
-  const setRevealed = useUi((state) => state.setProjectsRevealed);
+  const [sort, setSort] = useState<"name" | "recent">("name");
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: keys.projects });
   const create = useMutation({
@@ -252,41 +273,41 @@ export function ProjectsPage() {
   }, [builds.data]);
 
   const needle = filter.trim().toLowerCase();
-  const matching = needle
-    ? entries.filter(([name, project]) => `${name} ${project.package ?? ""}`.toLowerCase().includes(needle))
-    : entries;
-  const byName = new Map(matching);
+  const matching = (needle
+    ? entries.filter(([name, project]) => `${name} ${project.package ?? ""} ${project.path}`.toLowerCase().includes(needle))
+    : entries
+  ).sort(([aName, a], [bName, b]) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (sort === "name") return aName.localeCompare(bName);
+    const aTime = latest.get(aName)?.started_at ?? "";
+    const bTime = latest.get(bName)?.started_at ?? "";
+    return bTime.localeCompare(aTime) || aName.localeCompare(bName);
+  });
 
   const pinned = matching.filter(([, project]) => project.pinned);
-  const recentEntries = recent
-    .map((name) => [name, byName.get(name)] as const)
-    .filter((entry): entry is [string, Project] => Boolean(entry[1]))
-    .filter(([name]) => !pinned.some(([pinnedName]) => pinnedName === name));
-
-  const atTop = new Set([...pinned, ...recentEntries].map(([name]) => name));
-  const others = matching.filter(([name]) => !atTop.has(name));
-
-  // Collapsed by default, and deliberately not persisted: the safe state is the
-  // one you get when you reload, so a reveal cannot be forgotten.
-  const showOthers = revealed || Boolean(needle);
+  const pinnedNames = new Set(pinned.map(([name]) => name));
+  const others = matching.filter(([name]) => !pinnedNames.has(name));
 
   const section = (title: string, rows: Array<[string, Project]>) =>
     rows.length ? (
       <div>
-        <h2 className="mb-1.5 text-[10px] font-semibold tracking-wider text-[var(--color-subtle)] uppercase">{title}</h2>
-        <Card className="overflow-hidden">
-          <div className="divide-y divide-[var(--color-border)]">
-            {rows.map(([name, project]) => (
-              <ProjectRow
-                key={name}
-                name={name}
-                project={project}
-                last={latest.get(name)}
-                onRemove={() => setRemoveName(name)}
-              />
-            ))}
-          </div>
-        </Card>
+        <div className="mb-2 flex items-center gap-2">
+          <h2 className="text-[10px] font-semibold tracking-wider text-[var(--color-subtle)] uppercase">{title}</h2>
+          <span className="rounded-full border border-[var(--color-border)] px-1.5 text-[10px] text-[var(--color-subtle)]">
+            {rows.length}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {rows.map(([name, project]) => (
+            <ProjectCard
+              key={name}
+              name={name}
+              project={project}
+              last={latest.get(name)}
+              onRemove={() => setRemoveName(name)}
+            />
+          ))}
+        </div>
       </div>
     ) : null;
 
@@ -316,6 +337,27 @@ export function ProjectsPage() {
       </div>
 
       {entries.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            { label: "Projects", value: entries.length, icon: <FolderKanban size={15} /> },
+            { label: "Pinned", value: entries.filter(([, project]) => project.pinned).length, icon: <Pin size={15} /> },
+            { label: "Built", value: entries.filter(([name]) => latest.has(name)).length, icon: <CheckCircle2 size={15} /> },
+            { label: "Active builds", value: (builds.data?.builds ?? []).filter((build) => build.status === "running").length, icon: <Hammer size={15} /> },
+          ].map((metric) => (
+            <Card key={metric.label} className="flex items-center gap-3 p-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+                {metric.icon}
+              </div>
+              <div>
+                <p className="tnum text-lg leading-none font-semibold">{metric.value}</p>
+                <p className="mt-1 text-[11px] text-[var(--color-muted)]">{metric.label}</p>
+              </div>
+            </Card>
+          ))}
+        </div>
+      ) : null}
+
+      {entries.length > 0 ? (
         <Card className="flex flex-wrap items-center gap-2 p-3">
           <div className="relative min-w-48 flex-1">
             <Search size={13} className="absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--color-subtle)]" />
@@ -335,12 +377,13 @@ export function ProjectsPage() {
               </button>
             ) : null}
           </div>
-          <Tooltip label={revealed ? "Hide the rest again" : "Show every registered project"}>
-            <Button variant="ghost" size="sm" onClick={() => setRevealed(!revealed)}>
-              {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
-              {revealed ? "Hide others" : `Show all (${others.length})`}
-            </Button>
-          </Tooltip>
+          <div className="flex items-center gap-2">
+            <ArrowUpDown size={13} className="text-[var(--color-subtle)]" />
+            <Select value={sort} onChange={(event) => setSort(event.target.value as "name" | "recent")} className="w-36">
+              <option value="name">Name A–Z</option>
+              <option value="recent">Recent build</option>
+            </Select>
+          </div>
         </Card>
       ) : null}
 
@@ -368,37 +411,9 @@ export function ProjectsPage() {
       ) : (
         <div className="space-y-5">
           {section("Pinned", pinned)}
-          {section("Recent", recentEntries)}
+          {section("All projects", others)}
 
-          {others.length > 0 ? (
-            <div>
-              <button
-                onClick={() => setRevealed(!revealed)}
-                className="mb-1.5 flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[var(--color-subtle)] uppercase transition-colors hover:text-[var(--color-muted)]"
-              >
-                {showOthers ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                Other projects · {others.length}
-                {showOthers ? null : <span className="normal-case">hidden</span>}
-              </button>
-              {showOthers ? (
-                <Card className="overflow-hidden">
-                  <div className="divide-y divide-[var(--color-border)]">
-                    {others.map(([name, project]) => (
-                      <ProjectRow
-                        key={name}
-                        name={name}
-                        project={project}
-                        last={latest.get(name)}
-                        onRemove={() => setRemoveName(name)}
-                      />
-                    ))}
-                  </div>
-                </Card>
-              ) : null}
-            </div>
-          ) : null}
-
-          {pinned.length === 0 && recentEntries.length === 0 ? (
+          {pinned.length === 0 ? (
             <p className="flex items-center gap-1.5 text-xs text-[var(--color-subtle)]">
               <Folder size={12} />
               Pin a project to keep it visible here — handy when sharing your screen.
@@ -548,7 +563,7 @@ function AddProjectWizard({
               autoFocus
               value={form.name}
               onChange={(event) => setForm({ ...form, name: event.target.value })}
-              placeholder="paylesa"
+              placeholder="my-app"
             />
           </Field>
         ) : null}
@@ -562,7 +577,7 @@ function AddProjectWizard({
               <Input
                 value={form.path}
                 onChange={(event) => setForm({ ...form, path: event.target.value })}
-                placeholder="~/Projects/paylesa/frontend/mobile-app"
+                placeholder="~/Projects/my-app"
                 aria-label="Project directory"
               />
               <Button type="button" variant="secondary" className="shrink-0" onClick={onBrowse}>

@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { getSystem, keys, listBuilds, listDevices, listRuns, logout } from "@/api/queries";
@@ -27,6 +27,7 @@ import { useLive } from "@/hooks/useLive";
 import { cn } from "@/lib/format";
 import { useUi } from "@/lib/ui-state";
 import { CommandPalette } from "./CommandPalette";
+import { Spinner } from "./ui";
 import { DeviceRail } from "./DeviceRail";
 
 interface NavItem {
@@ -54,7 +55,7 @@ function crumbs(pathname: string): Array<{ label: string; to: string }> {
     connect: "Connect",
     projects: "Projects",
     runs: "Runs",
-    system: "System",
+    system: "Diagnostics",
     settings: "Settings",
   };
   const trail = [{ label: labels[root] ?? "Fenox", to: `/${root}` }];
@@ -343,7 +344,9 @@ export function AppShell() {
         <div className="flex min-h-0 flex-1">
           <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">
             <div className="mx-auto w-full max-w-[1400px] px-4 py-5 sm:px-6">
-              <Outlet />
+              <Suspense fallback={<div className="py-16"><Spinner label="Loading page" /></div>}>
+                <Outlet />
+              </Suspense>
             </div>
           </main>
 

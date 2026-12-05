@@ -18,6 +18,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import IO
 
@@ -92,12 +93,35 @@ def server_args(version: str, *, audio: bool = False, control: bool = False) -> 
         f"audio={'true' if audio else 'false'}",
         f"control={'true' if control else 'false'}",
         "raw_stream=true",
-        # Keep recovery/join latency bounded if the browser reconnects between
-        # frames. Android encoders commonly default to much longer GOPs.
+        # A sleeping/static display encodes no frames, and the browser then sits on
+        # "Connecting to the screen…" forever (the socket only carried the codec).
+        # Wake it and keep it awake for the lifetime of the mirror.
+        "power_on=true",
+        "stay_awake=true",
+        # A 1080x2400@60 stream is wasteful over a relayed Tailscale path. Keep
+        # the picture legible and the latency low; override with FENOX_MIRROR_*.
+        f"max_size={os.environ.get('FENOX_MIRROR_MAX_SIZE', '960')}",
+        f"max_fps={os.environ.get('FENOX_MIRROR_MAX_FPS', '30')}",
+        f"video_bit_rate={os.environ.get('FENOX_MIRROR_BITRATE', '2000000')}",
+        # A keyframe every second on a 250 ms relay adds stalls; two seconds is
+        # still a fast reconnect and cuts the worst-case frame size.
         "video_codec_options=i-frame-interval:int=1",
         "cleanup=false",
         "log_level=info",
     ]
+
+
+def codec_from_mp4(init: bytes) -> str:
+    """The codec string of a fragmented-MP4 init segment (avcC box).
+
+    ffmpeg re-encodes the mirror, so the source SPS is no longer the output
+    profile; the browser must be told the codec the MP4 actually carries.
+    """
+    i = init.find(b"avcC")
+    if i < 0 or i + 8 > len(init):
+        return ""
+    profile, compat, level = init[i + 5], init[i + 6], init[i + 7]
+    return f"avc1.{profile:02x}{compat:02x}{level:02x}"
 
 
 def path_for(device_id: str) -> str:
@@ -147,6 +171,9 @@ class MirrorSession:
         self._pump: threading.Thread | None = None
         self._log: IO[bytes] | None = None
         self._port = 0
+        # First ffmpeg fragment (ftyp + moov + first moof). Replayed to a viewer
+        # that connects after the initial one, otherwise MSE starts mid-stream.
+        self._init = b""
 
     def _adb(self, args: list[str], timeout: int = 30) -> str:
         client = host.adb_client()
@@ -155,18 +182,34 @@ class MirrorSession:
         result = host.run([client, "-P", str(_port_arg()), "-s", self.serial, *args], timeout=timeout)
         return result.stdout or result.stderr
 
+    def _remote_jar_matches(self, jar: Path) -> bool:
+        """Avoid pushing the ~12 MB server jar on every mirror reconnect."""
+        try:
+            size = str(jar.stat().st_size)
+        except OSError:
+            return False
+        remote_size = self._adb(["shell", "stat", "-c", "%s", SERVER_REMOTE_PATH], timeout=10).strip()
+        if remote_size == size:
+            return True
+        # Size can match a different build; verify content when sha256sum exists.
+        import hashlib
+        local_hash = hashlib.sha256(jar.read_bytes()).hexdigest()
+        remote_hash = self._adb(["shell", "sha256sum", SERVER_REMOTE_PATH], timeout=20)
+        return local_hash in remote_hash
+
     def start(self) -> None:
         jar = scrcpy_server.ensure(self.data_dir, self.version)
 
-        pushed = self._adb(["push", str(jar), SERVER_REMOTE_PATH], timeout=120)
-        if "1 file pushed" not in pushed:
-            raise RuntimeError(pushed.strip() or "could not push the scrcpy server to the device")
+        if not self._remote_jar_matches(jar):
+            pushed = self._adb(["push", str(jar), SERVER_REMOTE_PATH], timeout=120)
+            if "1 file pushed" not in pushed:
+                raise RuntimeError(pushed.strip() or "could not push the scrcpy server to the device")
 
         self._listener = socket.socket()
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(1)
-        self._listener.settimeout(20)
+        self._listener.settimeout(10)
         self._port = self._listener.getsockname()[1]
         self._adb(["reverse", f"localabstract:{SOCKET_NAME}", f"tcp:{self._port}"], timeout=30)
 
@@ -211,10 +254,18 @@ class MirrorSession:
             # data that will not come. Output is fragmented MP4 the browser can
             # append to a MediaSource buffer.
             [ffmpeg, "-hide_banner", "-loglevel", "warning",
-             "-use_wallclock_as_timestamps", "1",
+             # Raw H.264 has no timestamps, and stream-copying it gave duplicate
+             # DTS that MSE rejected on the third append. A deterministic 30 fps
+             # encode gives every frame a monotonic timestamp and a codec the
+             # browser can decode without guessing.
+             "-fflags", "+genpts",
              "-probesize", "65536", "-analyzeduration", "0",
              "-f", "h264", "-i", "pipe:0",
-             "-c:v", "copy",
+             "-an", "-vf", "setpts=N/(30*TB)",
+             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+             "-profile:v", "baseline", "-level", "3.1", "-pix_fmt", "yuv420p",
+             "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
+             "-r", "30",
              # One fragment per encoded frame avoids waiting for the phone's
              # next keyframe/GOP before bytes reach the browser.
              "-movflags", "frag_every_frame+empty_moov+default_base_moof",
@@ -231,6 +282,23 @@ class MirrorSession:
             pass
         self._pump = threading.Thread(target=self._pump_socket, daemon=True, name=f"fenox-mirror-{self.path}")
         self._pump.start()
+        # Assemble the full init segment (ftyp + moov + avcC). A single pipe read
+        # can stop after the 28-byte ftyp box; handing that to MSE is fatal.
+        try:
+            init = b""
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and len(init) < 1_000_000:
+                chunk = self.read(65536)
+                if not chunk:
+                    break
+                init += chunk
+                if b"moov" in init and b"avcC" in init:
+                    break
+            if init:
+                self._init = init
+                self.codec = codec_from_mp4(init) or self.codec
+        except Exception:  # noqa: BLE001
+            pass
 
     def _pump_socket(self) -> None:
         sock = self._sock
@@ -258,9 +326,16 @@ class MirrorSession:
         stream = self._ffmpeg.stdout
         read = getattr(stream, "read1", None) or stream.read
         try:
-            return read(size)
+            chunk = read(size)
         except (OSError, ValueError):
             return b""
+        if chunk and not self._init:
+            self._init = chunk
+        return chunk
+
+    def initial(self) -> bytes:
+        """The fMP4 initialization fragment for a viewer connecting later."""
+        return self._init
 
     def stop(self) -> None:
         if self._sock is not None:

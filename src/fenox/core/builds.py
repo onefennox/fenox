@@ -109,6 +109,7 @@ class Build:
     artifact_size: int = 0
     artifact_sha256: str = ""
     error: str = ""
+    config: dict = field(default_factory=dict)
 
     _process: subprocess.Popen | None = None
     _reader: threading.Thread | None = None
@@ -253,6 +254,7 @@ class Build:
             "installable": bool((KINDS.get(self.kind) or {}).get("installable")),
             "error": self.error,
             "path": self.path,
+            "config": self.config,
         }
 
 
@@ -346,7 +348,16 @@ class BuildManager:
 
     # -- starting ----------------------------------------------------------
 
-    def start(self, project_id: str, kind: str, entry: dict, settings: dict) -> Build:
+    def start(
+        self,
+        project_id: str,
+        kind: str,
+        entry: dict,
+        settings: dict,
+        api_url: str | None = None,
+        socket_url: str | None = None,
+        extra_defines: list[str] | None = None,
+    ) -> Build:
         spec = KINDS.get(kind)
         if spec is None:
             raise KeyError(f"unknown build kind: {kind}")
@@ -361,10 +372,27 @@ class BuildManager:
         # The kind decides which backend the app is built against. A release
         # build pointing at localhost is the kind of mistake that ships.
         mode = str(spec.get("mode") or "remote")
-        argv = flutter_module.build_argv(binary, entry, kind=kind, mode=mode)
+        resolved_api = (
+            str(entry.get("api_local") or "").strip()
+            if mode == "local"
+            else str(entry.get("api_remote") or entry.get("api_local") or "").strip()
+        ) if api_url is None else str(api_url).strip()
+        resolved_socket = (
+            str(entry.get("socket_local") or "").strip()
+            if mode == "local"
+            else str(entry.get("socket_remote") or entry.get("socket_local") or "").strip()
+        ) if socket_url is None else str(socket_url).strip()
+        resolved_defines = [str(value).strip() for value in (extra_defines if extra_defines is not None else entry.get("extra_defines") or []) if str(value).strip()]
+        argv = flutter_module.build_argv(
+            binary, entry, kind=kind, mode=mode,
+            api_url=resolved_api, socket_url=resolved_socket, extra_defines=resolved_defines,
+        )
 
         build_id = f"{project_id}-{int(time.time() * 1000) % 100000000}"
-        build = Build(id=build_id, project=project_id, kind=kind, path=path)
+        build = Build(
+            id=build_id, project=project_id, kind=kind, path=path,
+            config={"mode": mode, "api_url": resolved_api, "socket_url": resolved_socket, "extra_defines": resolved_defines},
+        )
         build._storage = self.root / build_id
         build._storage.mkdir(parents=True, exist_ok=True)
 

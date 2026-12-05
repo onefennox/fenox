@@ -16,12 +16,18 @@ class RunCreate(BaseModel):
     project: str
     device: str
     mode: Literal["local", "remote"] = "local"
+    web_hostname: str = "0.0.0.0"
+    web_port: int = 8090
+    extra_defines: list[str] = []
 
 
 class RunBatch(BaseModel):
     project: str
     devices: list[str] | None = None
     mode: Literal["local", "remote"] = "local"
+    web_hostname: str = "0.0.0.0"
+    web_port: int = 8090
+    extra_defines: list[str] = []
 
 
 def _manager(request: Request):
@@ -36,7 +42,7 @@ def list_runs(request: Request) -> dict:
 @router.post("", status_code=201)
 def start_run(request: Request, body: RunCreate) -> dict:
     try:
-        session = _manager(request).start(body.project, body.device, body.mode)
+        session = _manager(request).start(body.project, body.device, body.mode, body.web_hostname, body.web_port, body.extra_defines)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -59,7 +65,9 @@ def start_batch(request: Request, body: RunBatch) -> dict:
     started, failed = [], []
     for device_id in targets:
         try:
-            started.append(manager.start(body.project, device_id, body.mode).summary())
+            started.append(manager.start(
+                body.project, device_id, body.mode, body.web_hostname, body.web_port, body.extra_defines,
+            ).summary())
         except (KeyError, ValueError) as exc:
             failed.append({"device": device_id, "error": str(exc)})
     return {"started": started, "failed": failed}
@@ -73,9 +81,15 @@ def get_run(request: Request, run_id: str) -> dict:
     row = request.app.state.store.session(run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="run not found")
-    return {key: row[key] for key in
-            ("id", "project", "device", "mode", "status", "pid", "vm_service", "devtools",
-             "exit_code", "started_at", "ended_at")}
+    return {
+        "id": row["id"], "project": row["project"], "device": row["device"],
+        "serial": row.get("serial"), "mode": row["mode"], "status": row["status"],
+        "pid": row.get("pid"), "vm_service": row.get("vm_service"), "devtools": row.get("devtools"),
+        "exit_code": row.get("exit_code"), "started_at": row["started_at"], "ended_at": row.get("ended_at"),
+        "web_hostname": row.get("web_hostname") or "0.0.0.0",
+        "web_port": row.get("web_port") or 8090,
+        "extra_defines": row.get("extra_defines") or [],
+    }
 
 
 @router.get("/{run_id}/log")

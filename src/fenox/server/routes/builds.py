@@ -24,6 +24,9 @@ def _manager(request: Request) -> builds.BuildManager:
 
 class BuildRequest(BaseModel):
     kind: str
+    api_url: str | None = None
+    socket_url: str | None = None
+    extra_defines: list[str] | None = None
 
 
 @router.get("/api/builds")
@@ -33,7 +36,10 @@ def list_builds(request: Request, project: str | None = None) -> dict:
     return {
         "builds": rows,
         "kinds": [
-            {"id": key, "label": spec["label"], "hint": spec["hint"]}
+            {
+                "id": key, "label": spec["label"], "hint": spec["hint"],
+                "mode": spec["mode"], "installable": bool(spec.get("installable")),
+            }
             for key, spec in builds.KINDS.items()
         ],
     }
@@ -47,7 +53,10 @@ def start_build(request: Request, project_id: str, body: BuildRequest) -> dict:
     if entry is None:
         raise HTTPException(status_code=404, detail="project not found")
     try:
-        build = _manager(request).start(project_id, body.kind, entry, store.settings)
+        build = _manager(request).start(
+            project_id, body.kind, entry, store.settings,
+            api_url=body.api_url, socket_url=body.socket_url, extra_defines=body.extra_defines,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:

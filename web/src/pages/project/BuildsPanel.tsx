@@ -1,73 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Hammer, Terminal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { keys, listBuilds } from "@/api/queries";
 import type { Build } from "@/api/types";
+import { BuildLogView, useBuildLog } from "@/components/BuildLog";
 import { BuildLauncher, BuildRow, BuildStatus } from "@/components/builds";
 import { Card, EmptyState, SkeletonRows } from "@/components/ui";
 import { formatBytes, timeAgo } from "@/lib/format";
-
-/**
- * Streams a build's output.
- *
- * The WebSocket replays the transcript on connect, so a viewer that opens the
- * page halfway through a build still sees what happened rather than joining
- * mid-sentence.
- */
-function useBuildLog(buildId: string | null, onFinished: () => void) {
-  const [lines, setLines] = useState<string[]>([]);
-  const [done, setDone] = useState(false);
-  const finished = useRef(onFinished);
-  finished.current = onFinished;
-
-  useEffect(() => {
-    if (!buildId) {
-      setLines([]);
-      setDone(false);
-      return;
-    }
-    setLines([]);
-    setDone(false);
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${protocol}://${window.location.host}/ws/builds/${encodeURIComponent(buildId)}`);
-
-    socket.onmessage = (event) => {
-      const message = JSON.parse(event.data);
-      if (message.type === "log") {
-        setLines((current) => (current.length > 5000 ? [...current.slice(-4000), message.line] : [...current, message.line]));
-      } else if (message.type === "exit") {
-        setDone(true);
-        finished.current();
-      }
-    };
-    socket.onerror = () => setDone(true);
-    return () => socket.close();
-  }, [buildId]);
-
-  return { lines, done };
-}
-
-function LogView({ lines }: { lines: string[] }) {
-  const ref = useRef<HTMLPreElement>(null);
-  // Follow the tail, but only while the reader is already at the bottom, so
-  // scrolling up to read something does not get yanked away.
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-    if (atBottom) node.scrollTop = node.scrollHeight;
-  }, [lines]);
-
-  return (
-    <pre
-      ref={ref}
-      className="scroll-thin max-h-80 overflow-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--color-muted)]"
-    >
-      {lines.length ? lines.join("\n") : "Waiting for output…"}
-    </pre>
-  );
-}
 
 export function BuildsPanel({ project }: { project: string }) {
   const queryClient = useQueryClient();
@@ -87,7 +27,7 @@ export function BuildsPanel({ project }: { project: string }) {
   const active = selected ? mine.find((build) => build.id === selected) ?? null : null;
   const watch = running ?? active;
 
-  const { lines, done } = useBuildLog(watch?.id ?? null, () => {
+  const { lines, exitStatus } = useBuildLog(watch?.id ?? null, () => {
     queryClient.invalidateQueries({ queryKey: keys.builds });
   });
 
@@ -111,13 +51,13 @@ export function BuildsPanel({ project }: { project: string }) {
             <div className="flex items-center gap-2">
               <Terminal size={14} className="text-[var(--color-subtle)]" />
               <span className="text-sm font-medium">{watch.label}</span>
-              <BuildStatus status={done && watch.status === "running" ? "succeeded" : watch.status} />
+              <BuildStatus status={exitStatus ?? watch.status} />
             </div>
             <span className="tnum text-xs text-[var(--color-subtle)]">
               {watch.artifact_size ? formatBytes(watch.artifact_size) : timeAgo(watch.started_at)}
             </span>
           </div>
-          <LogView lines={lines} />
+          <BuildLogView lines={lines} className="max-h-80" />
         </Card>
       ) : null}
 

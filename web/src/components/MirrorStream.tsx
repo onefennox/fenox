@@ -79,10 +79,10 @@ export function MirrorStream({
       // playback. MSE otherwise happily plays every queued frame and can drift
       // seconds behind the phone after a short CPU/network stall.
       const liveEdge = buffered.end(buffered.length - 1);
-      if (liveEdge - video.currentTime > 0.75) {
-        video.currentTime = Math.max(buffered.start(0), liveEdge - 0.1);
+      if (liveEdge - video.currentTime > 0.25) {
+        video.currentTime = Math.max(buffered.start(0), liveEdge - 0.05);
       }
-      const behind = video.currentTime - 0.6;
+      const behind = video.currentTime - 0.3;
       if (behind > 0 && buffered.start(0) < behind) {
         try {
           sourceBuffer.remove(0, behind);

@@ -56,6 +56,15 @@ DEVICES: dict[str, dict] = {
     "mobile": {"label": "Mobile", "width": 390, "height": 844, "scale": 3, "mobile": True},
 }
 
+_MOBILE_UA = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
+)
+_TABLET_UA = (
+    "Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+)
+
 DEFAULT_DEVICE = "desktop"
 
 _CHROME_NAMES = (
@@ -120,6 +129,7 @@ class Browser:
         self._outbox: asyncio.Queue[str] = asyncio.Queue(maxsize=256)
         self._sender: asyncio.Task | None = None
         self._screencasting = False
+        self._desktop_ua = ""
         self._start_lock = asyncio.Lock()
         self.state = BrowserState()
 
@@ -290,7 +300,7 @@ class Browser:
         if not target:
             return
         await self._cmd("Page.enable")
-        await self.set_device(self.state.device)  # re-applied per navigation; the override can drop
+        await self.set_device(self.state.device, restart_stream=False)  # re-applied per navigation; the override can drop
         await self._cmd("Page.navigate", {"url": target})
         self.state.url = target
         # A screencast asked for before the navigation commits is refused with
@@ -300,18 +310,66 @@ class Browser:
             self._screencasting = False
             await self.start_screencast()
 
-    async def set_device(self, device: str) -> None:
+    async def set_device(self, device: str, restart_stream: bool = True) -> None:
         spec = DEVICES.get(device) or DEVICES[DEFAULT_DEVICE]
+        if not self._desktop_ua:
+            # Capture the real default before applying any mobile override, so
+            # switching back to Desktop does not leave Android's UA behind.
+            await self._desktop_user_agent()
+        width, height = int(spec["width"]), int(spec["height"])
+        mobile = bool(spec["mobile"])
         await self._cmd(
             "Emulation.setDeviceMetricsOverride",
             {
-                "width": int(spec["width"]),
-                "height": int(spec["height"]),
+                "width": width,
+                "height": height,
+                "screenWidth": width,
+                "screenHeight": height,
                 "deviceScaleFactor": int(spec["scale"]),
-                "mobile": bool(spec["mobile"]),
+                "mobile": mobile,
+                "screenOrientation": {
+                    "type": "portraitPrimary" if height > width else "landscapePrimary",
+                    "angle": 0,
+                },
             },
         )
+        await self._cmd(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": mobile, "maxTouchPoints": 5 if mobile else 1},
+        )
+        if device == "mobile":
+            user_agent = _MOBILE_UA
+        elif device == "tablet":
+            user_agent = _TABLET_UA
+        else:
+            # Returning to a desktop viewport must undo the mobile override.
+            user_agent = await self._desktop_user_agent()
+        await self._cmd(
+            "Emulation.setUserAgentOverride",
+            {"userAgent": user_agent, "platform": "Android" if mobile else "Linux x86_64"},
+        )
         self.state.device = device
+        if restart_stream and self._screencasting:
+            # The screencast is sized when it starts. Without restarting it, a
+            # tablet/mobile switch keeps streaming the old desktop frame size.
+            await self.stop_screencast()
+            self.clear_frames()
+            await self.start_screencast()
+
+    async def _desktop_user_agent(self) -> str:
+        if self._desktop_ua:
+            return self._desktop_ua
+        try:
+            reply = await self._cmd(
+                "Runtime.evaluate",
+                {"expression": "navigator.userAgent", "returnByValue": True},
+            )
+            value = reply.get("result", {}).get("result", {}).get("value")
+            if value:
+                self._desktop_ua = str(value)
+        except Exception:
+            pass
+        return self._desktop_ua or "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140 Safari/537.36"
 
     async def start_screencast(self, attempts: int = 12) -> None:
         """Begin streaming frames, waiting out a navigation if one is in flight.
@@ -373,6 +431,19 @@ class Browser:
     # --- input --------------------------------------------------------------
 
     async def click(self, x: float, y: float) -> None:
+        if self.state.device in ("mobile", "tablet"):
+            # A touch viewport expects touch events. Sending mouse events here
+            # makes buttons and links appear visible but often non-interactive.
+            await self._cmd(
+                "Input.dispatchTouchEvent",
+                {
+                    "type": "touchStart",
+                    "touchPoints": [{"id": 0, "x": x, "y": y, "radiusX": 8, "radiusY": 8, "force": 1}],
+                },
+            )
+            await asyncio.sleep(0.03)
+            await self._cmd("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            return
         for event in ("mousePressed", "mouseReleased"):
             await self._cmd(
                 "Input.dispatchMouseEvent",
@@ -380,6 +451,19 @@ class Browser:
             )
 
     async def scroll(self, x: float, y: float, delta_y: float, delta_x: float = 0.0) -> None:
+        if self.state.device in ("mobile", "tablet"):
+            await self._cmd(
+                "Input.synthesizeScrollGesture",
+                {
+                    "x": x,
+                    "y": y,
+                    "xDistance": delta_x,
+                    "yDistance": -delta_y,
+                    "speed": 800,
+                    "gestureSourceType": "touch",
+                },
+            )
+            return
         await self._cmd(
             "Input.dispatchMouseEvent",
             {"type": "mouseWheel", "x": x, "y": y, "deltaX": delta_x, "deltaY": delta_y},

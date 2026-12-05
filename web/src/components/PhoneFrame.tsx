@@ -37,7 +37,7 @@ export function PhoneFrame({ power, aspect = 9 / 19.5, children, className = "",
         <div className={`bg-black ring-1 ring-white/5 ${slim ? "rounded-[1.7rem] p-[2px]" : "rounded-[1.9rem] p-[3px]"}`}>
           <div className={`relative overflow-hidden bg-black ${slim ? "rounded-[1.6rem]" : "rounded-[1.7rem]"}`} style={{ aspectRatio: String(aspect) }}>
             {/* camera island */}
-            <span className={`absolute left-1/2 z-20 -translate-x-1/2 rounded-full bg-black ring-1 ring-white/10 ${slim ? "top-1.5 h-[12px] w-[54px]" : "top-2 h-[16px] w-[70px]"}`}>
+            <span className={`pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 rounded-full bg-black ring-1 ring-white/10 ${slim ? "top-1.5 h-[12px] w-[54px]" : "top-2 h-[16px] w-[70px]"}`}>
               <span className="absolute right-2 top-1/2 h-[6px] w-[6px] -translate-y-1/2 rounded-full bg-neutral-700" />
             </span>
 

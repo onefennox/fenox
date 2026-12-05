@@ -257,6 +257,20 @@ def test_native_linux_never_mentions_usbipd(monkeypatch):
     assert not [f for f in connect.diagnose() if f.id.startswith("usbipd-")]
 
 
+def test_wireless_devices_are_not_reported_as_stale_usb(monkeypatch):
+    _prepare(monkeypatch)
+    monkeypatch.setattr(
+        connect,
+        "_device_lines",
+        lambda: [
+            "192.168.0.167:5555\tdevice",
+            "192.168.0.200:46283\tdevice",
+            "adb-R3CR112R5CF-Trv79N._adb-tls-connect._tcp\tdevice",
+        ],
+    )
+    assert not [f for f in connect.diagnose() if f.id == "device.stale_adb_entry"]
+
+
 def test_old_platform_tools_is_suggested_but_not_an_error(monkeypatch):
     _prepare(monkeypatch, adb_version="36.0.0")
 

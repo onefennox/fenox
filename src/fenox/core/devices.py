@@ -156,6 +156,57 @@ def resolve_serial(store, alias: str) -> str | None:
     return None
 
 
+def reconcile_registry(store) -> None:
+    """Collapse duplicate rows for one physical phone across adb transports."""
+    entries = store.devices()
+    wireless_identities: dict[str, str] = {}
+    for alias, info in entries.items():
+        if info.get("type") != "wireless":
+            continue
+        serial = str(info.get("serial") or "") or live_serial(store, alias) or ""
+        identity = str(info.get("identity") or "") or (adb.device_identity(serial) if serial else "")
+        if identity:
+            wireless_identities[identity] = alias
+            if not info.get("identity"):
+                info["identity"] = identity
+                store.upsert_device(alias, info)
+
+    model_to_wireless = {
+        str(info.get("model") or "").lower(): alias
+        for alias, info in entries.items()
+        if info.get("type") == "wireless" and info.get("identity")
+    }
+
+    # Merge older wireless rows that predate identity tracking, and remove stale
+    # generic "Android device" rows that were never a usable registration.
+    for alias, info in list(entries.items()):
+        if info.get("type") != "wireless" or info.get("identity"):
+            continue
+        serial = live_serial(store, alias) or ""
+        identity = adb.device_identity(serial) if serial else ""
+        if identity:
+            info["identity"] = identity
+            store.upsert_device(alias, info)
+            wireless_identities[identity] = alias
+            continue
+        model = str(info.get("model") or "").lower()
+        if model in model_to_wireless or (model == "android device" and not serial):
+            store.delete_device(alias)
+            entries.pop(alias, None)
+
+    for alias, info in list(entries.items()):
+        serial = str(info.get("serial") or "")
+        if info.get("type") != "usb" or "_adb-tls-connect" not in serial:
+            continue
+        identity = adb.device_identity(serial)
+        duplicate = wireless_identities.get(identity)
+        if duplicate is None and not identity:
+            duplicate = next((k for k, v in entries.items() if v.get("type") == "wireless" and v.get("model") == info.get("model")), None)
+        if duplicate:
+            store.delete_device(alias)
+            entries.pop(alias, None)
+
+
 def autodetect(store) -> list[str]:
     """Register any connected device that is missing from the store.
 
@@ -167,6 +218,7 @@ def autodetect(store) -> list[str]:
     if os.environ.get("FENOX_NO_AUTODETECT"):
         return []
     with _lock:
+        reconcile_registry(store)
         connected = adb.connected_ids()
         if not connected:
             return []
@@ -178,8 +230,52 @@ def autodetect(store) -> list[str]:
             added.append("emulator")
         known = {str(info.get("serial", "")) for info in devices.values()}
         for device_id in connected:
-            if device_id.startswith("emulator-") or ":" in device_id or device_id in known:
+            if device_id.startswith("emulator-") or device_id in known:
                 continue
+
+            # Legacy TCP ADB (Android 10 and `adb tcpip 5555`) has no mDNS
+            # record. Register it as wireless just like an mDNS phone.
+            if ":" in device_id:
+                ip, port = device_id.rsplit(":", 1)
+                existing = next((k for k, v in devices.items() if v.get("ip") == ip), None)
+                if existing:
+                    _remember_port(store, existing, port)
+                    known.add(device_id)
+                    continue
+                model = adb.getprop(device_id, "ro.product.model") or "Android device"
+                identity = adb.device_identity(device_id)
+                existing = next((k for k, v in devices.items() if v.get("ip") == ip), None)
+                if existing is None and identity:
+                    existing = next((k for k, v in devices.items() if v.get("identity") == identity), None)
+                if existing:
+                    info = store.device(existing) or {}
+                    info.update({"ip": ip, "port": port, "model": model})
+                    if identity:
+                        info["identity"] = identity
+                    store.upsert_device(existing, info)
+                    known.add(device_id)
+                    continue
+                # Do not create a second row when the same physical phone is
+                # already registered as USB/mDNS under another transport.
+                if model and any(
+                    v.get("type") == "usb" and v.get("model") == model
+                    and (not identity or not v.get("identity") or v.get("identity") == identity)
+                    for v in devices.values()
+                ):
+                    known.add(device_id)
+                    continue
+                base = (model or "phone").replace(" ", "").replace("_", "").lower() or "phone"
+                name, n = base, 2
+                while name in store.devices():
+                    name, n = f"{base}{n}", n + 1
+                info = {"type": "wireless", "ip": ip, "model": model, "port": port}
+                if identity:
+                    info["identity"] = identity
+                store.upsert_device(name, info)
+                known.add(device_id)
+                added.append(name)
+                continue
+
             model = adb.getprop(device_id, "ro.product.model") or "USB device"
             base = (model or "usbphone").replace(" ", "").replace("_", "").lower() or "usbphone"
             name, n = base, 2

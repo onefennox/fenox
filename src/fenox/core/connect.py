@@ -251,7 +251,12 @@ def _check_stale_adb_entry(store) -> list[Finding]:
     listed = [
         line.split()[0]
         for line in _device_lines()
-        if len(line.split()) >= 2 and line.split()[1] in ("device", "offline", "unauthorized")
+        if len(line.split()) >= 2
+        and line.split()[1] in ("device", "offline", "unauthorized")
+        # Wireless transports are independent of the USB bridge. An IP:port or
+        # mDNS id with no usbipd attachment is healthy, not a stale USB entry.
+        and ":" not in line.split()[0]
+        and "_adb-tls-" not in line.split()[0]
     ]
     if not listed:
         return []

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Check,
   ChevronLeft,
+  Copy,
   Download,
   Files as FilesIcon,
   FolderCog,
@@ -27,8 +29,10 @@ import { PathField } from "@/components/FolderPicker";
 import { BuildLauncher, BuildStatus } from "@/components/builds";
 import { Tabs } from "@/components/Tabs";
 import { Badge, Button, Card, ErrorText, Field, Input, Modal, Select, SkeletonRows } from "@/components/ui";
+import { useActiveDevice } from "@/hooks/useActiveDevice";
 import { rememberProject } from "@/hooks/useRecentProjects";
 import { timeAgo } from "@/lib/format";
+import { toast } from "@/lib/toast";
 import { BuildsPanel } from "./project/BuildsPanel";
 import { ProjectFilesPanel } from "./project/ProjectFilesPanel";
 import { QualityPanel } from "./project/QualityPanel";
@@ -44,13 +48,26 @@ export function ProjectDetailPage() {
   const builds = useQuery({ queryKey: keys.builds, queryFn: () => listBuilds(projectId) });
 
   const online = (devices.data?.devices ?? []).filter((device) => device.online && !device.disabled);
-  const [device, setDevice] = useState("");
+  const webTarget = { id: "web-server", type: "wireless" as const, model: "Web server", serial: "web-server", online: true, disabled: false };
+  const targets = [webTarget, ...online];
+  const { activeId, setActiveDevice } = useActiveDevice();
+  const [device, setDevice] = useState(activeId ?? "");
+  const [webHostname, setWebHostname] = useState("0.0.0.0");
+  const [webPort, setWebPort] = useState("8090");
+  const [extraDefines, setExtraDefines] = useState("");
   const [mode, setMode] = useState<"local" | "remote">("local");
   const [editOpen, setEditOpen] = useState(false);
 
+  // The phone selected in the right rail is the phone Run uses. If that phone
+  // is offline, fall back to the first online device rather than silently
+  // launching on a different model.
   useEffect(() => {
-    if (!device && online.length > 0) setDevice(online[0].id);
-  }, [device, online]);
+    if (activeId && online.some((item) => item.id === activeId)) {
+      setDevice(activeId);
+    } else if (!targets.some((item) => item.id === device)) {
+      setDevice(online[0]?.id ?? "web-server");
+    }
+  }, [activeId, device, online, targets]);
 
   // Opening a project is what "recent" means, so it is recorded here rather
   // than inferred from a build or a run.
@@ -58,8 +75,16 @@ export function ProjectDetailPage() {
     if (project.data) rememberProject(projectId);
   }, [project.data, projectId]);
 
+  useEffect(() => {
+    const entry = project.data?.project;
+    if (!entry) return;
+    setWebHostname(entry.web_hostname || "0.0.0.0");
+    setWebPort(entry.web_port || "8090");
+    setExtraDefines((entry.extra_defines ?? []).join("\n"));
+  }, [project.data]);
+
   const start = useMutation({
-    mutationFn: () => startRun(projectId, device, mode),
+    mutationFn: () => startRun(projectId, device, mode, webHostname, Number(webPort) || 8090, extraDefines.split("\n").map((value) => value.trim()).filter(Boolean)),
     onSuccess: (run) => {
       queryClient.invalidateQueries({ queryKey: keys.runs });
       navigate(`/runs/${run.id}`);
@@ -83,6 +108,17 @@ export function ProjectDetailPage() {
     mutationFn: (patch: { api_local?: string; api_remote?: string }) => updateProject(projectId, patch),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.project(projectId) }),
   });
+  const webDefaults = useMutation({
+    mutationFn: () => updateProject(projectId, {
+      web_hostname: webHostname.trim() || "0.0.0.0",
+      web_port: webPort.trim() || "8090",
+      extra_defines: extraDefines.split("\n").map((value) => value.trim()).filter(Boolean),
+    }),
+    onSuccess: () => {
+      toast.success("Web defaults saved");
+      queryClient.invalidateQueries({ queryKey: keys.project(projectId) });
+    },
+  });
 
   if (project.isLoading) {
     return (
@@ -100,6 +136,22 @@ export function ProjectDetailPage() {
   const running = projectBuilds.filter((build) => build.status === "running").length;
   const last = projectBuilds[0];
   const lastArtifact = projectBuilds.find((build) => build.status === "succeeded" && build.artifact_name);
+  const selectedDevice = online.find((item) => item.id === device);
+  const api = mode === "remote" ? entry.api_remote || entry.api_local : entry.api_local;
+  const socket = mode === "remote" ? entry.socket_remote || "" : entry.socket_local || "";
+  const quote = (value: string) => `'${value.replace(/'/g, `'\''`)}'`;
+  const terminalCommand = device === "web-server" || selectedDevice?.serial
+    ? `cd ${quote(entry.path)} && ${[
+        device === "web-server" ? "flutter run -d web-server" : `flutter run -d ${quote(selectedDevice!.serial!)}`,
+        device === "web-server" ? `--web-hostname=${quote(webHostname)}` : "",
+        device === "web-server" ? `--web-port=${Number(webPort) || 8090}` : "",
+        api ? `--dart-define=API_BASE_URL=${quote(api)}` : "",
+        socket ? `--dart-define=SOCKET_BASE_URL=${quote(socket)}` : "",
+        ...extraDefines.split("\n").map((value) => value.trim()).filter(Boolean).map((value) => `--dart-define=${quote(value)}`),
+      ]
+        .filter(Boolean)
+        .join(" ")}`
+    : "";
 
   return (
     <div className="space-y-4">
@@ -125,12 +177,29 @@ export function ProjectDetailPage() {
       <div className="flex flex-wrap items-center gap-2">
         <BuildLauncher project={projectId} kinds={builds.data?.kinds ?? []} busy={running > 0} compact />
         <span className="mx-1 hidden h-5 w-px bg-[var(--color-border)] sm:block" />
+        <Select
+          value={device}
+          onChange={(event) => {
+            setDevice(event.target.value);
+            setActiveDevice(event.target.value || null);
+          }}
+          className="w-44"
+          aria-label="Device to run on"
+          disabled={targets.length === 0}
+        >
+          <option value="web-server">Web server</option>
+          {online.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.id} · {item.model}
+            </option>
+          ))}
+        </Select>
         <Button
           size="sm"
           variant="secondary"
           disabled={!device || start.isPending}
           onClick={() => start.mutate()}
-          title={online.length ? "Run on the selected device" : "No device is online"}
+          title={device ? `Run on ${device}` : "No target selected"}
         >
           <Play size={13} />
           Run
@@ -186,8 +255,8 @@ export function ProjectDetailPage() {
                 </p>
                 <div className="flex flex-wrap items-end gap-3">
                   <Field label="Device">
-                    <Select value={device} onChange={(event) => setDevice(event.target.value)} disabled={!online.length}>
-                      {online.length === 0 ? <option value="">No devices online</option> : null}
+                    <Select value={device} onChange={(event) => setDevice(event.target.value)}>
+                      <option value="web-server">Web server</option>
                       {online.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.id}
@@ -201,6 +270,16 @@ export function ProjectDetailPage() {
                       <option value="remote">Production</option>
                     </Select>
                   </Field>
+                  {device === "web-server" ? (
+                    <>
+                      <Field label="Web hostname">
+                        <Input value={webHostname} onChange={(event) => setWebHostname(event.target.value)} className="w-40" />
+                      </Field>
+                      <Field label="Web port">
+                        <Input value={webPort} onChange={(event) => setWebPort(event.target.value)} className="w-24" inputMode="numeric" />
+                      </Field>
+                    </>
+                  ) : null}
                   <Button disabled={!device || start.isPending} onClick={() => start.mutate()}>
                     <Play size={14} />
                     {start.isPending ? "Starting…" : "Run"}
@@ -216,9 +295,25 @@ export function ProjectDetailPage() {
                 <ErrorText>
                   {(start.error as Error | null)?.message ?? (batch.error as Error | null)?.message}
                 </ErrorText>
+                {terminalCommand ? (
+                  <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium text-[var(--color-text)]">Terminal command</p>
+                        <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                          Paste this in WSL to run the same project, device and backend selection.
+                        </p>
+                      </div>
+                      <CopyCommand command={terminalCommand} />
+                    </div>
+                    <pre className="scroll-thin overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 font-mono text-xs text-[var(--color-text)]">
+                      {terminalCommand}
+                    </pre>
+                  </div>
+                ) : null}
                 {online.length === 0 ? (
                   <p className="mt-3 text-xs text-[var(--color-subtle)]">
-                    No device is online. Plug one in, or connect over wireless debugging.
+                    No phone is online, but Web server is still available.
                   </p>
                 ) : null}
               </Card>
@@ -245,6 +340,35 @@ export function ProjectDetailPage() {
                   />
                 </Card>
                 <Card className="p-4">
+                  <h2 className="mb-1 text-sm font-semibold">Web server defaults</h2>
+                  <p className="mb-3 text-xs text-[var(--color-muted)]">
+                    Saved on this project and used every time you choose Web server. No need to configure them again.
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field label="Web hostname">
+                      <Input value={webHostname} onChange={(event) => setWebHostname(event.target.value)} placeholder="0.0.0.0" />
+                    </Field>
+                    <Field label="Web port">
+                      <Input value={webPort} onChange={(event) => setWebPort(event.target.value)} placeholder="8090" inputMode="numeric" />
+                    </Field>
+                  </div>
+                  <Field label="Extra Dart defines" hint="One KEY=VALUE per line, for example AMAYAH_HOST=amayah.profynix.com">
+                    <textarea
+                      value={extraDefines}
+                      onChange={(event) => setExtraDefines(event.target.value)}
+                      placeholder={"AMAYAH_HOST=amayah.profynix.com\nFEATURE_FLAG=true"}
+                      rows={4}
+                      className="mt-1.5 w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]"
+                    />
+                  </Field>
+                  <div className="mt-3 flex items-center gap-2">
+                    <Button size="sm" disabled={webDefaults.isPending} onClick={() => webDefaults.mutate()}>
+                      {webDefaults.isPending ? "Saving…" : "Save web defaults"}
+                    </Button>
+                    <ErrorText>{(webDefaults.error as Error | null)?.message}</ErrorText>
+                  </div>
+                </Card>
+                <Card className="p-4">
                   <div className="mb-3 flex items-center justify-between">
                     <h2 className="text-sm font-semibold">Project</h2>
                     <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
@@ -261,6 +385,7 @@ export function ProjectDetailPage() {
                       value={entry.backend ? `${entry.backend.cmd} (${entry.backend.path})` : "—"}
                     />
                     <ConfigRow label="Extra ports" value={entry.additional_ports?.join(", ") || "—"} />
+                    <ConfigRow label="Web server" value={entry.web_hostname && entry.web_port ? `${entry.web_hostname}:${entry.web_port}` : "—"} />
                   </dl>
                 </Card>
               </div>
@@ -279,6 +404,28 @@ export function ProjectDetailPage() {
         />
       ) : null}
     </div>
+  );
+}
+
+function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        } catch {
+          // The command remains visible and selectable when clipboard access is denied.
+        }
+      }}
+    >
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+      {copied ? "Copied" : "Copy"}
+    </Button>
   );
 }
 

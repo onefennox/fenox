@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import queue
+import shlex
 import re
 import signal
 import threading
@@ -33,7 +34,9 @@ class Session:
     """One live `flutter run` process and its subscribers."""
 
     def __init__(self, manager: SessionManager, session_id: str, project_id: str, entry: dict,
-                 device_id: str | None, serial: str, mode: str, argv: list[str]):
+                 device_id: str | None, serial: str, mode: str, argv: list[str],
+                 web_hostname: str = "0.0.0.0", web_port: int = 8090,
+                 extra_defines: list[str] | None = None):
         self.manager = manager
         self.id = session_id
         self.project = project_id
@@ -42,6 +45,9 @@ class Session:
         self.serial = serial
         self.mode = mode
         self.argv = argv
+        self.web_hostname = web_hostname
+        self.web_port = web_port
+        self.extra_defines = list(extra_defines or [])
         self.cwd = os.path.expanduser(str(entry.get("path") or ""))
         self.status = "starting"
         self.pid: int | None = None
@@ -65,7 +71,23 @@ class Session:
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
         os.makedirs(os.path.dirname(self._log_path), exist_ok=True)
-        self._io.start()
+        # Flutter can be silent for minutes while it resolves a device, runs
+        # pub/get or builds Gradle. Put the launch facts in the transcript
+        # immediately so the terminal is never an unexplained black rectangle.
+        self._on_line("stdout", f"$ {shlex.join(self.argv)}")
+        self._on_line("stdout", f"Working directory: {self.cwd}")
+        self._on_line("stdout", f"Device: {self.device} ({self.serial})")
+        try:
+            self._io.start()
+        except Exception as exc:
+            self.status = "crashed"
+            self.exit_code = 1
+            self.ended_at = _now()
+            self._on_line("stderr", f"Could not start Flutter: {exc}")
+            self._persist()
+            self.manager._reap(self)
+            self._broadcast({"type": "exit", **self.summary()})
+            return
         self._persist()
 
         threading.Thread(target=self._read_loop, daemon=True, name=f"fenox-log-{self.id}").start()
@@ -76,9 +98,11 @@ class Session:
         self.manager.store.upsert_session(self.summary())
 
     def _pid_loop(self, pid_file: str) -> None:
-        for _ in range(400):                       # up to ~40s for a cold build
-            if self._stop_requested:
-                return
+        # Flutter writes --pid-file only after the app process is up. A cold
+        # Gradle build can take minutes, so never stop watching after 40s: the
+        # fast SIGUSR1/SIGUSR2 control path depends on eventually finding it.
+        tick = 0
+        while not self._stop_requested and self.is_active():
             try:
                 with open(pid_file) as handle:
                     content = handle.read().strip()
@@ -86,11 +110,24 @@ class Session:
                     self.pid = int(content)
                     if self.status == "starting":
                         self.status = "running"
-                        self._persist()
-                        self._broadcast({"type": "status", **self.summary()})
+                        self._on_line("stdout", "Flutter is running.")
+                    self._persist()
+                    self._broadcast({"type": "status", **self.summary()})
                     return
             except (OSError, ValueError):
                 pass
+            if tick == 100:
+                self._on_line("stdout", "Still starting — resolving the device, dependencies or Gradle…")
+            elif tick == 300:
+                self._on_line("stdout", "Still starting after 30s — this usually means a device reconnect or a cold Gradle build.")
+            elif tick == 400:
+                self.status = "running"
+                self._on_line("stdout", "Flutter is alive; waiting for its PID file so Reload/Restart can use fast signals…")
+                self._persist()
+                self._broadcast({"type": "status", **self.summary()})
+            elif tick > 400 and tick % 300 == 0:
+                self._on_line("stdout", "Still waiting for Flutter's PID file; the app may still be building…")
+            tick += 1
             time.sleep(0.1)
 
     def _read_loop(self) -> None:
@@ -227,6 +264,9 @@ class Session:
             "device": self.device,
             "serial": self.serial,
             "mode": self.mode,
+            "web_hostname": self.web_hostname,
+            "web_port": self.web_port,
+            "extra_defines": self.extra_defines,
             "status": self.status,
             "pid": self.pid,
             "vm_service": self.vm_service,
@@ -258,7 +298,7 @@ class SessionManager:
                     row["ended_at"] = _now()
                     self.store.upsert_session(row)
 
-    def start(self, project_id: str, device_id: str, mode: str = "local") -> Session:
+    def start(self, project_id: str, device_id: str, mode: str = "local", web_hostname: str = "0.0.0.0", web_port: int = 8090, extra_defines: list[str] | None = None) -> Session:
         entry = self.store.project(project_id)
         if entry is None:
             raise KeyError(f"unknown project: {project_id}")
@@ -268,15 +308,21 @@ class SessionManager:
         if issues:
             raise ValueError("; ".join(issues))
 
-        serial = devices.resolve_serial(self.store, device_id)
-        if serial is None:
-            raise ValueError(f"device '{device_id}' is not reachable")
+        if device_id == "web-server":
+            serial = "web-server"
+        else:
+            serial = devices.resolve_serial(self.store, device_id)
+            if serial is None:
+                raise ValueError(f"device '{device_id}' is not reachable")
 
         assert flutter_bin is not None
         session_id = f"{project_id}-{device_id}-{int(time.time() * 1000) % 100000000}"
-        argv = flutter.run_argv(flutter_bin, entry, serial, mode)
+        argv = flutter.run_argv(flutter_bin, entry, serial, mode, web_hostname, web_port, extra_defines)
 
-        session = Session(self, session_id, project_id, entry, device_id, serial, mode, argv)
+        session = Session(
+            self, session_id, project_id, entry, device_id, serial, mode, argv,
+            web_hostname=web_hostname, web_port=web_port, extra_defines=extra_defines,
+        )
         with self._lock:
             self._active[session_id] = session
         session.start()
@@ -325,6 +371,9 @@ def _row_summary(row: dict) -> dict:
         "device": row["device"],
         "serial": None,
         "mode": row["mode"],
+        "web_hostname": row.get("web_hostname") or "0.0.0.0",
+        "web_port": row.get("web_port") or 8090,
+        "extra_defines": row.get("extra_defines") or [],
         "status": row["status"],
         "pid": row["pid"],
         "vm_service": row["vm_service"],

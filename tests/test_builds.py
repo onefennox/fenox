@@ -347,3 +347,53 @@ def test_install_reports_a_device_that_refuses(client, monkeypatch):
 
     assert response.status_code == 502
     assert "INSUFFICIENT_STORAGE" in response.json()["detail"]
+
+
+def test_project_build_and_run_defaults_are_persisted(client):
+    response = client.patch("/api/projects/demo", json={
+        "web_hostname": "dev.example.com",
+        "web_port": "9123",
+        "extra_defines": ["FEATURE_FLAG=true", "AMAYAH_HOST=amayah.profynix.com"],
+    })
+    assert response.status_code == 200, response.text
+    entry = response.json()["project"]
+    assert entry["web_hostname"] == "dev.example.com"
+    assert entry["web_port"] == "9123"
+    assert entry["extra_defines"] == ["FEATURE_FLAG=true", "AMAYAH_HOST=amayah.profynix.com"]
+
+
+def test_build_overrides_are_used_and_recorded(client, monkeypatch):
+    original = flutter.build_argv
+    seen = {}
+
+    def capture(*args, **kwargs):
+        seen.update(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(flutter, "build_argv", capture)
+    response = client.post("/api/projects/demo/builds", json={
+        "kind": "apk-debug",
+        "api_url": "https://one-off.example.com/api",
+        "socket_url": "",
+        "extra_defines": ["FEATURE_FLAG=true"],
+    })
+    assert response.status_code == 201, response.text
+    row = wait_for(response.json()["id"], client.app.state.builds)
+
+    assert seen["api_url"] == "https://one-off.example.com/api"
+    assert seen["socket_url"] == ""
+    assert seen["extra_defines"] == ["FEATURE_FLAG=true"]
+    assert row["config"] == {
+        "mode": "local",
+        "api_url": "https://one-off.example.com/api",
+        "socket_url": "",
+        "extra_defines": ["FEATURE_FLAG=true"],
+    }
+
+
+def test_builds_use_saved_extra_defines_by_default(client):
+    client.patch("/api/projects/demo", json={"extra_defines": ["FEATURE_FLAG=true"]})
+    response = client.post("/api/projects/demo/builds", json={"kind": "apk-debug"})
+    assert response.status_code == 201, response.text
+    row = wait_for(response.json()["id"], client.app.state.builds)
+    assert row["config"]["extra_defines"] == ["FEATURE_FLAG=true"]

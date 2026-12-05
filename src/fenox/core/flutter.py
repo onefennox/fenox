@@ -22,7 +22,7 @@ def which_flutter(configured: str | None = None, project: str | None = None) -> 
     return resolve(configured, project)
 
 
-def run_argv(flutter: str, entry: dict, serial: str, mode: str) -> list[str]:
+def run_argv(flutter: str, entry: dict, serial: str, mode: str, web_hostname: str = "0.0.0.0", web_port: int = 8090, extra_defines: list[str] | None = None) -> list[str]:
     """The `flutter run` command line for one project on one device.
 
     Local mode injects the local API (and websocket) URLs; remote mode injects
@@ -30,6 +30,8 @@ def run_argv(flutter: str, entry: dict, serial: str, mode: str) -> list[str]:
     and restart without scraping the terminal.
     """
     argv = [flutter, "run", "-d", serial]
+    if serial == "web-server":
+        argv.extend([f"--web-hostname={web_hostname}", f"--web-port={web_port}"])
     if mode == "remote":
         api = str(entry.get("api_remote") or "").strip() or str(entry.get("api_local") or "")
         socket = str(entry.get("socket_remote") or "").strip()
@@ -40,6 +42,10 @@ def run_argv(flutter: str, entry: dict, serial: str, mode: str) -> list[str]:
         argv.append(f"--dart-define=API_BASE_URL={api}")
     if socket:
         argv.append(f"--dart-define=SOCKET_BASE_URL={socket}")
+    for define in extra_defines or []:
+        value = str(define).strip()
+        if value:
+            argv.append(f"--dart-define={value}")
     return argv
 
 
@@ -51,24 +57,40 @@ _BUILD_ARGV = {
 }
 
 
-def build_argv(flutter: str, entry: dict, kind: str = "apk-release", mode: str | None = None) -> list[str]:
+def build_argv(
+    flutter: str,
+    entry: dict,
+    kind: str = "apk-release",
+    mode: str | None = None,
+    api_url: str | None = None,
+    socket_url: str | None = None,
+    extra_defines: list[str] | None = None,
+) -> list[str]:
     """The `flutter build` command line for one artifact kind.
 
     `mode` chooses which backend the app is compiled against, and it is not a
     detail: a release build carrying a localhost URL produces an app that runs
-    perfectly and talks to nothing.
+    perfectly and talks to nothing. Explicit endpoint overrides are useful for
+    one-off builds without rewriting the project's saved defaults.
     """
     argv = [flutter, *_BUILD_ARGV.get(kind, _BUILD_ARGV["apk-release"])]
-    if mode == "local":
-        api = str(entry.get("api_local") or "").strip()
-        socket = str(entry.get("socket_local") or "").strip()
+    if api_url is None:
+        api = str(entry.get("api_local") or "").strip() if mode == "local" else str(entry.get("api_remote") or entry.get("api_local") or "").strip()
     else:
-        api = str(entry.get("api_remote") or entry.get("api_local") or "").strip()
-        socket = str(entry.get("socket_remote") or entry.get("socket_local") or "").strip()
+        api = str(api_url).strip()
+    if socket_url is None:
+        socket = str(entry.get("socket_local") or "").strip() if mode == "local" else str(entry.get("socket_remote") or entry.get("socket_local") or "").strip()
+    else:
+        socket = str(socket_url).strip()
     if api:
         argv.append(f"--dart-define=API_BASE_URL={api}")
     if socket:
         argv.append(f"--dart-define=SOCKET_BASE_URL={socket}")
+    defines = extra_defines if extra_defines is not None else entry.get("extra_defines") or []
+    for define in defines:
+        value = str(define).strip()
+        if value:
+            argv.append(f"--dart-define={value}")
     return argv
 
 

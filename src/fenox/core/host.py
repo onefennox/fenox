@@ -247,8 +247,18 @@ def adb_client(configured: str | None = None) -> str | None:
 
 
 def adb_server_binary(configured: str | None = None) -> str | None:
-    """The adb that starts and owns the shared server. On WSL that is Windows adb,
-    because only it can see USB devices."""
+    """The adb that starts and owns the shared server.
+
+    A configured adb wins on every platform. On WSL the Windows adb is the fallback
+    for USB only; when the owner points Fenox at one adb (as they must when a phone
+    is reached over Tailscale, not USB), it owns the server too, so two servers never
+    fight over the same device.
+    """
+    chosen = configured or os.environ.get("FENOX_ADB_PATH")
+    if chosen:
+        client = adb_client(chosen)
+        if client:
+            return client
     if HOST.is_wsl and WINDOWS_ADB and os.path.exists(WINDOWS_ADB):
         return WINDOWS_ADB
     return adb_client(configured)

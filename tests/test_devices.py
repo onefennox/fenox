@@ -21,6 +21,37 @@ def test_autodetect_registers_a_usb_phone(tmp_path, monkeypatch):
     assert devices.autodetect(store) == []
 
 
+def test_connected_ids_dedupes_mdns_against_ip_transport(monkeypatch):
+    monkeypatch.setattr(
+        adb,
+        "devices_output",
+        lambda: (
+            "List of devices attached\n"
+            "192.168.0.200:46283\tdevice\n"
+            "adb-R3CR112R5CF-Trv79N._adb-tls-connect._tcp\tdevice\n"
+        ),
+    )
+    monkeypatch.setattr(
+        adb,
+        "getprop",
+        lambda serial, prop, timeout=4: "R3CR112R5CF-Trv79N" if prop == "ro.serialno" else "",
+    )
+    assert adb.connected_ids() == ["192.168.0.200:46283"]
+
+
+def test_autodetect_registers_legacy_tcp_wireless(tmp_path, monkeypatch):
+    monkeypatch.delenv("FENOX_NO_AUTODETECT", raising=False)
+    monkeypatch.setattr(adb, "connected_ids", lambda: ["192.168.0.167:5555"])
+    monkeypatch.setattr(adb, "getprop", lambda serial, prop, timeout=4: "CPH2021")
+
+    store = Store(tmp_path).load()
+    assert devices.autodetect(store) == ["cph2021"]
+    assert store.device("cph2021") == {
+        "type": "wireless", "ip": "192.168.0.167", "model": "CPH2021", "port": "5555", "identity": "cph2021"
+    }
+    assert devices.autodetect(store) == []
+
+
 def test_live_serial_matches_by_type(tmp_path, monkeypatch):
     store = Store(tmp_path).load()
     store.upsert_device("phone", {"type": "usb", "serial": "ABC"})
@@ -144,3 +175,22 @@ def test_empty_registry_lists_nothing(tmp_path, monkeypatch):
         assert client.get("/api/devices").json()["devices"] == []
     finally:
         client.__exit__(None, None, None)
+
+
+def test_enable_tcpip_uses_the_connected_usb_transport(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from fenox.core import host
+    from fenox.server.app import create_app
+
+    app = create_app(data_dir=tmp_path / "data")
+    with TestClient(app) as client:
+        client.post("/api/setup", json={"password": PASSWORD})
+        client.app.state.store.upsert_device("phone", {"type": "usb", "serial": "ABC", "model": "Pixel"})
+        monkeypatch.setattr(devices, "live_serial", lambda store, alias, connected=None: "ABC")
+        monkeypatch.setattr(host, "adb_client", lambda configured=None: "/usr/bin/adb")
+        monkeypatch.setattr(adb, "current_port", lambda: 5039)
+        monkeypatch.setattr(host, "run", lambda *args, **kwargs: host.Result(True, 0, "restarting in TCP mode port: 5555", ""))
+
+        response = client.post("/api/devices/phone/tcpip", json={"port": 5555})
+        assert response.status_code == 200, response.text
+        assert response.json()["port"] == 5555

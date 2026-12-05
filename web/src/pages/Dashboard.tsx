@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Hammer, Loader2, Play, Smartphone } from "lucide-react";
+import { Cable, Globe, Hammer, Loader2, Play, Smartphone, Wifi } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -134,6 +134,42 @@ export function DashboardPage() {
           tone="accent"
         />
       </div>
+
+      <Card>
+        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2.5">
+          <div>
+            <h2 className="text-sm font-semibold">Connect a phone</h2>
+            <p className="mt-0.5 text-xs text-[var(--color-muted)]">Pick the path that matches where the phone is.</p>
+          </div>
+          <Link to="/connect" className="text-xs text-[var(--color-muted)] transition-colors hover:text-[var(--color-text)]">
+            All options
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-3">
+          {(
+            [
+              { method: "usb", icon: Cable, title: "USB debugging", hint: "Cable into this computer", detail: "Fastest, full resolution" },
+              { method: "network", icon: Wifi, title: "Wi-Fi debugging", hint: "Phone and machine on one Wi-Fi", detail: "No cable, local network" },
+              { method: "remote", icon: Globe, title: "Tailscale", hint: "Phone somewhere else", detail: "Wireless debugging over your tailnet" },
+            ] as const
+          ).map((option) => (
+            <Link
+              key={option.method}
+              to={`/connect?method=${option.method}`}
+              className="group flex items-start gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] p-3 transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-panel-hover)]"
+            >
+              <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[var(--radius-md)] bg-[var(--color-elevated)] text-[var(--color-muted)] group-hover:text-[var(--color-accent)]">
+                <option.icon size={16} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-[var(--color-text)]">{option.title}</span>
+                <span className="block text-xs text-[var(--color-muted)]">{option.hint}</span>
+                <span className="mt-1 block text-[11px] text-[var(--color-subtle)]">{option.detail}</span>
+              </span>
+            </Link>
+          ))}
+        </div>
+      </Card>
 
       {pending.length > 0 ? (
         <Card className="border-[var(--color-warning)]/40 bg-[var(--color-warning)]/5 p-3">

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
-from ...core import adb, devices
+from ...core import adb, devices, host
 from ..security import require_owner
 
 router = APIRouter(prefix="/api/devices", tags=["devices"], dependencies=[Depends(require_owner)])
@@ -35,6 +36,10 @@ class WirelessConnectRequest(BaseModel):
     port: str
 
 
+class TcpipRequest(BaseModel):
+    port: int = 5555
+
+
 def _view(store, alias: str, connected: list[str]) -> dict:
     info = store.device(alias) or {}
     serial = devices.live_serial(store, alias, connected)
@@ -53,6 +58,7 @@ def _view(store, alias: str, connected: list[str]) -> dict:
 @router.get("")
 def list_devices(request: Request) -> dict:
     store = request.app.state.store
+    devices.reconcile_registry(store)
     connected = adb.connected_ids()
     items = [_view(store, alias, connected) for alias in store.devices()]
     return {"devices": items, "pending": [{"id": i, "state": s} for i, s in adb.pending_devices()]}
@@ -98,12 +104,23 @@ def connect_wireless(request: Request, body: WirelessConnectRequest) -> dict:
         store.upsert_device(existing, info)
         return _view(store, existing, adb.connected_ids())
 
-    model = adb.getprop(f"{body.ip}:{body.port}", "ro.product.model") or "Android device"
+    serial = f"{body.ip}:{body.port}"
+    model = adb.getprop(serial, "ro.product.model") or "Android device"
+    identity = adb.device_identity(serial)
+    existing = next((alias for alias, info in store.devices().items() if identity and info.get("identity") == identity), None)
+    if existing:
+        info = store.device(existing) or {}
+        info.update({"ip": body.ip, "port": str(body.port), "model": model, "identity": identity})
+        store.upsert_device(existing, info)
+        return _view(store, existing, adb.connected_ids())
     base = model.replace(" ", "").replace("_", "").lower() or "phone"
     name, n = base, 2
     while store.device(name) is not None:
         name, n = f"{base}{n}", n + 1
-    store.upsert_device(name, {"type": "wireless", "ip": body.ip, "model": model, "port": str(body.port)})
+    info = {"type": "wireless", "ip": body.ip, "model": model, "port": str(body.port)}
+    if identity:
+        info["identity"] = identity
+    store.upsert_device(name, info)
     return _view(store, name, adb.connected_ids())
 
 
@@ -147,6 +164,24 @@ def delete_device(request: Request, device_id: str) -> Response:
         raise HTTPException(status_code=404, detail="device not found")
     store.delete_device(device_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{device_id}/tcpip")
+def enable_tcpip(request: Request, device_id: str, body: TcpipRequest) -> dict:
+    """Enable ADB over Wi-Fi from a currently connected USB/emulator transport."""
+    store = request.app.state.store
+    serial = devices.live_serial(store, device_id)
+    if serial is None:
+        raise HTTPException(status_code=409, detail="device is offline")
+    port = max(1024, min(int(body.port), 65535))
+    client = host.adb_client()
+    if client is None:
+        raise HTTPException(status_code=502, detail="adb was not found")
+    result = host.run([client, "-P", str(adb.current_port() or adb.server_port()), "-s", serial, "tcpip", str(port)], timeout=20)
+    output = (result.stdout or result.stderr).strip()
+    if not result.ok or "restarting" not in output.lower():
+        raise HTTPException(status_code=502, detail=output or "could not enable Wi-Fi ADB")
+    return {"ok": True, "port": port, "detail": output}
 
 
 @router.post("/{device_id}/connect")
@@ -193,4 +228,7 @@ def device_screenshot(request: Request, device_id: str) -> Response:
         raise HTTPException(status_code=504, detail="screenshot timed out") from exc
     if result.returncode != 0 or not result.stdout.startswith(b"\x89PNG"):
         raise HTTPException(status_code=502, detail="could not read a screenshot from the device")
-    return Response(content=result.stdout, media_type="image/png")
+    host.ensure_output_dirs()
+    capture = host.output_dirs()["screenshot"] / f"{device_id}-{int(time.time())}.png"
+    capture.write_bytes(result.stdout)
+    return Response(content=result.stdout, media_type="image/png", headers={"X-Capture-Path": str(capture)})

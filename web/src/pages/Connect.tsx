@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cable, ChevronRight, Globe, RefreshCw, Wifi } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import {
   connectDevice,
   connectWireless,
   discoverDevices,
+  enableTcpip,
   getTools,
   keys,
   listDevices,
@@ -15,6 +16,7 @@ import {
 import type { Device } from "@/api/types";
 import { ConnectionPanel, PairingPrompt } from "@/components/ConnectionPanel";
 import { Badge, Button, Card, ErrorText, Field, Input, Spinner, StatusDot } from "@/components/ui";
+import { toast } from "@/lib/toast";
 
 // Three cases, because they need different instructions and different
 // controls: a cable, a shared network, or a phone that is somewhere else.
@@ -33,7 +35,11 @@ function Steps({ items }: { items: string[] }) {
 export function ConnectPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [method, setMethod] = useState<Method>("network");
+  const [params] = useSearchParams();
+  const requested = params.get("method");
+  const initialMethod: Method =
+    requested === "usb" ? "usb" : requested === "network" || requested === "wifi" ? "network" : requested === "remote" || requested === "tailscale" ? "remote" : "network";
+  const [method, setMethod] = useState<Method>(initialMethod);
   const [pair, setPair] = useState({ ip: "", port: "", code: "" });
   const [address, setAddress] = useState({ ip: "", port: "" });
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -47,6 +53,14 @@ export function ConnectPage() {
     onSuccess: refresh,
   });
   const connect = useMutation({ mutationFn: connectDevice, onSuccess: refresh });
+  const tcpip = useMutation({
+    mutationFn: (id: string) => enableTcpip(id),
+    onSuccess: (result) => {
+      toast.success("Wi-Fi ADB enabled", `Connect to the phone's IP on port ${result.port}.`);
+      refresh();
+    },
+    onError: (error: Error) => toast.error("Could not enable Wi-Fi ADB", error.message),
+  });
   const doPair = useMutation({
     mutationFn: () => pairDevice(pair.ip.trim(), pair.port.trim(), pair.code.trim()),
     onSuccess: () => {
@@ -174,20 +188,20 @@ export function ConnectPage() {
               {
                 id: "usb" as const,
                 icon: <Cable size={18} />,
-                label: "This computer",
+                label: "USB debugging",
                 hint: "A cable into the machine running Fenox",
               },
               {
                 id: "network" as const,
                 icon: <Wifi size={18} />,
-                label: "Same network",
+                label: "Wi-Fi debugging",
                 hint: "Phone and this machine on one Wi-Fi",
               },
               {
                 id: "remote" as const,
                 icon: <Globe size={18} />,
-                label: "Somewhere else",
-                hint: "A phone that is not here — a client's",
+                label: "Tailscale",
+                hint: "A phone that is not on this Wi-Fi",
               },
             ] as const
           ).map((option) => (
@@ -228,9 +242,9 @@ export function ConnectPage() {
           <div className="space-y-4">
             <Steps
               items={[
-                "On the phone: turn on Wireless debugging in Developer options.",
+                "Open Developer options. If Wireless debugging is available, turn it on; otherwise use USB once and click Enable Wi-Fi ADB beside the phone below.",
                 "Keep the phone on the same Wi-Fi as this computer.",
-                "If the phone has never been paired here, tap “Pair device with pairing code” and enter the details below.",
+                "Android 11+ can pair with a code. Android 10 TCP ADB usually uses port 5555.",
               ]}
             />
             <div className="flex flex-wrap gap-2">
@@ -250,17 +264,17 @@ export function ConnectPage() {
             <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs text-[var(--color-muted)]">
               <p className="font-medium text-[var(--color-text)]">The phone has to be able to reach this machine.</p>
               <p className="mt-1">
-                Wireless debugging makes the phone dial <em>out</em> to the adb server, so nothing needs forwarding here
-                — but the two must share a network. On a different Wi-Fi, the simplest route is a VPN like Tailscale on
-                both. Automatic discovery does not cross networks, so pairing is entered by hand.
+                Tailscale gives the phone a stable address across networks, but ADB still has to listen on that
+                interface. Android 11+ Wireless debugging is the most reliable option. Android 10 phones without it
+                may need a local proxy; automatic discovery does not cross networks, so use the manual address form.
               </p>
             </div>
             <Steps
               items={[
-                "On the phone: turn on Wireless debugging in Developer options.",
-                "Give the phone a route to this machine — the same Wi-Fi, or a VPN both are on.",
-                "On the phone tap “Pair device with pairing code”. It shows a pairing port and a six-digit code.",
-                "Enter those below. Use the phone's address on that shared network, not its Wi-Fi address.",
+                "Install Tailscale on the phone and this machine, and keep both connected.",
+                "Use the phone's Tailscale IP (100.x.x.x) and the ADB port in the manual form.",
+                "Android 11+: enter the pairing port and six-digit code from Wireless debugging.",
+                "Android 10: use Wi-Fi ADB enabled from USB first; if Tailscale cannot reach it, stay on the same Wi-Fi.",
               ]}
             />
             {pairAndConnect}
@@ -328,18 +342,25 @@ export function ConnectPage() {
                     {device.ip ? ` · ${device.ip}${device.port ? `:${device.port}` : ""}` : ""}
                   </td>
                   <td className="px-4 py-3 text-right" onClick={(event) => event.stopPropagation()}>
-                    {!device.online && !device.disabled ? (
-                      <Button variant="ghost" onClick={() => connect.mutate(device.id)} disabled={connect.isPending}>
-                        Connect
-                      </Button>
-                    ) : (
-                      <Link
-                        to={`/devices/${encodeURIComponent(device.id)}`}
-                        className="inline-flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                      >
-                        Open <ChevronRight size={13} />
-                      </Link>
-                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      {device.online && device.type === "usb" ? (
+                        <Button variant="ghost" onClick={() => tcpip.mutate(device.id)} disabled={tcpip.isPending}>
+                          {tcpip.isPending ? "Enabling…" : "Enable Wi-Fi"}
+                        </Button>
+                      ) : null}
+                      {!device.online && !device.disabled ? (
+                        <Button variant="ghost" onClick={() => connect.mutate(device.id)} disabled={connect.isPending}>
+                          Connect
+                        </Button>
+                      ) : (
+                        <Link
+                          to={`/devices/${encodeURIComponent(device.id)}`}
+                          className="inline-flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
+                        >
+                          Open <ChevronRight size={13} />
+                        </Link>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

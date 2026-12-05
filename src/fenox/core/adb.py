@@ -41,6 +41,8 @@ def _client() -> str | None:
 # devices. Forcing a fixed port let a USB-blind Linux adb server squat it while
 # the user's phone sat on the Windows server's default port.
 _active_port: int | None = None
+_active_port_checked: float = 0.0
+_PORT_CACHE_TTL = 5.0
 
 
 def _is_device_line(line: str) -> bool:
@@ -65,13 +67,14 @@ def detect_port(force: bool = False) -> int:
     Checks the configured port first, then adb's default 5037, which on WSL is
     where the Windows server (the only one that sees USB) normally lives.
     """
-    global _active_port
-    if _active_port is not None and not force:
+    global _active_port, _active_port_checked
+    if _active_port is not None and not force and time.time() - _active_port_checked < _PORT_CACHE_TTL:
         return _active_port
     configured = server_port()
     binary = host.adb_server_binary()
     if binary is None:
         _active_port = configured
+        _active_port_checked = time.time()
         return configured
 
     ports: list[int] = []
@@ -83,10 +86,12 @@ def detect_port(force: bool = False) -> int:
         responded, has_devices = _port_has_devices(binary, port)
         if responded and has_devices:
             _active_port = port
+            _active_port_checked = time.time()
             return port
         if responded and responding is None:
             responding = port
     _active_port = responding or configured
+    _active_port_checked = time.time()
     return _active_port
 
 
@@ -170,19 +175,51 @@ def devices_output() -> str:
     return out
 
 
+_identity_cache: dict[str, tuple[float, str]] = {}
+_IDENTITY_TTL = 15.0
+
+
+def _device_identity(device_id: str) -> str:
+    """Stable physical-device identity shared by USB, mDNS and IP transports."""
+    now = time.time()
+    cached = _identity_cache.get(device_id)
+    if cached and now - cached[0] < _IDENTITY_TTL:
+        return cached[1]
+    serial = getprop(device_id, "ro.serialno") or ""
+    if not serial:
+        model = getprop(device_id, "ro.product.model") or ""
+        device = getprop(device_id, "ro.product.device") or ""
+        serial = f"{model}:{device}" if model or device else device_id
+    identity = serial.strip().lower()
+    _identity_cache[device_id] = (now, identity)
+    return identity
+
+
+def device_identity(device_id: str) -> str:
+    """Public cached physical-device identity for registry deduplication."""
+    return _device_identity(device_id)
+
+
 def connected_ids() -> list[str]:
-    raw = [
-        line.strip().split()[0]
-        for line in devices_output().splitlines()
-        if line.strip() and "device" in line and not line.strip().startswith("List")
-    ]
-    ip_based = {d for d in raw if d.count(".") == 3 and ":" in d}
-    filtered = []
-    for device_id in raw:
-        if "_adb-tls-connect" in device_id and any(device_id.split(".")[0] in ip for ip in ip_based):
-            continue
-        filtered.append(device_id)
-    return filtered
+    """Connected adb ids, with mDNS duplicates of an IP transport removed.
+
+    Android 11+ phones can appear twice: once as ``192.168.x.y:port`` and once
+    as ``adb-...._adb-tls-connect._tcp``. The old filter tried to find the IP
+    inside the mDNS name, which never works. Compare the physical device
+    identity instead and keep the IP form (Fenox's wireless registry uses it).
+    """
+    raw: list[str] = []
+    for line in devices_output().splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            raw.append(parts[0])
+
+    ip_based = [d for d in raw if re.fullmatch(r"\d+\.\d+\.\d+\.\d+:\d+", d)]
+    mdns_based = [d for d in raw if "_adb-tls-connect" in d]
+    if ip_based and mdns_based:
+        ip_identities = {_device_identity(d) for d in ip_based}
+        raw = [d for d in raw if d not in mdns_based or _device_identity(d) not in ip_identities]
+    return raw
 
 
 def pending_devices() -> list[tuple[str, str]]:

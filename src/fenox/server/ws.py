@@ -88,6 +88,11 @@ async def mirror(websocket: WebSocket, device_id: str) -> None:
         return
     # The codec string first, then fragmented MP4 the browser appends to MSE.
     await websocket.send_json({"type": "codec", "codec": session.codec})
+    # A page that opens (or reopens) after the pipeline started still needs the
+    # ftyp/moov fragment; the live fragments alone cannot initialize MSE.
+    init = session.initial()
+    if init:
+        await websocket.send_bytes(init)
     try:
         while True:
             chunk = await asyncio.to_thread(session.read)

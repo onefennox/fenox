@@ -10,7 +10,6 @@ import type {
   DeviceList,
   ConnectionFinding,
   ActivityFeed,
-  BrowserStatus,
   Build,
   Capture,
   BuildList,
@@ -74,6 +73,8 @@ export const discoverDevices = (mode: "all" | "usb" | "wireless" = "all") =>
 export const connectWireless = (ip: string, port: string) =>
   api.post<Device>("/api/devices/connect-wireless", { ip, port });
 export const connectDevice = (id: string) => api.post<Device>(`/api/devices/${id}/connect`);
+export const enableTcpip = (id: string, port = 5555) =>
+  api.post<{ ok: boolean; port: number; detail: string }>(`/api/devices/${id}/tcpip`, { port });
 export const pairDevice = (ip: string, port: string, code: string) =>
   api.post<{ paired: boolean; detail: string }>("/api/devices/pair", { ip, port, code });
 export const updateDevice = (id: string, patch: Partial<Device> & { name?: string }) =>
@@ -99,10 +100,21 @@ export const scanProjects = (path?: string) =>
 
 export const listRuns = () => api.get<{ runs: Run[] }>("/api/runs");
 export const getRun = (id: string) => api.get<Run>(`/api/runs/${id}`);
-export const startRun = (project: string, device: string, mode: "local" | "remote") =>
-  api.post<Run>("/api/runs", { project, device, mode });
-export const startBatchRun = (project: string, mode: "local" | "remote") =>
-  api.post<{ started: Run[]; failed: { device: string; error: string }[] }>("/api/runs/batch", { project, mode });
+export const startRun = (project: string, device: string, mode: "local" | "remote", webHostname = "0.0.0.0", webPort = 8090, extraDefines: string[] = []) =>
+  api.post<Run>("/api/runs", { project, device, mode, web_hostname: webHostname, web_port: webPort, extra_defines: extraDefines });
+export const startBatchRun = (
+  project: string,
+  mode: "local" | "remote",
+  webHostname = "0.0.0.0",
+  webPort = 8090,
+  extraDefines: string[] = [],
+) => api.post<{ started: Run[]; failed: { device: string; error: string }[] }>("/api/runs/batch", {
+  project,
+  mode,
+  web_hostname: webHostname,
+  web_port: webPort,
+  extra_defines: extraDefines,
+});
 export const controlRun = (id: string, action: "reload" | "restart" | "stop") =>
   api.post<{ ok: boolean }>(`/api/runs/${id}/${action}`);
 
@@ -194,6 +206,28 @@ export const makeDir = (id: string, path: string) =>
 export const removeFile = (id: string, path: string) =>
   api.delete<{ ok: boolean }>(`${devicePath(id)}/files?path=${encodeURIComponent(path)}`);
 
+// -- captures --------------------------------------------------------------
+
+async function deviceBlob(path: string, fallback: string): Promise<Blob> {
+  const response = await fetch(path, { credentials: "same-origin" });
+  if (!response.ok) {
+    let detail = fallback;
+    try {
+      const payload = (await response.json()) as { detail?: string };
+      detail = payload.detail ?? fallback;
+    } catch {
+      // The endpoint normally returns bytes; keep the fallback on non-JSON errors.
+    }
+    throw new Error(detail);
+  }
+  return response.blob();
+}
+
+export const screenshotDevice = (id: string) =>
+  deviceBlob(`${devicePath(id)}/screenshot`, "Could not capture the screen.");
+export const recordDevice = (id: string, seconds = 10) =>
+  deviceBlob(`${devicePath(id)}/record?seconds=${seconds}`, "Could not record the screen.");
+
 // -- mirroring -------------------------------------------------------------
 
 export const mirrorStatus = (id: string) =>
@@ -227,7 +261,6 @@ export const getDoctor = () => api.get<DoctorReport>("/api/system/doctor");
 export const browseDirs = (path?: string) =>
   api.get<DirListing>(`/api/system/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`);
 export const getConnection = () => api.get<ConnectionReport>("/api/system/connection");
-export const getBrowser = () => api.get<BrowserStatus>("/api/browser");
 export const repairConnection = (id: string) =>
   api.post<{
     id: string;
@@ -248,8 +281,11 @@ export const getTools = () => api.get<ToolsReport>("/api/system/tools");
 
 export const listBuilds = (project?: string) =>
   api.get<BuildList>(`/api/builds${project ? `?project=${encodeURIComponent(project)}` : ""}`);
-export const startBuild = (project: string, kind: string) =>
-  api.post<Build>(`/api/projects/${encodeURIComponent(project)}/builds`, { kind });
+export const startBuild = (
+  project: string,
+  kind: string,
+  config?: { api_url?: string; socket_url?: string; extra_defines?: string[] },
+) => api.post<Build>(`/api/projects/${encodeURIComponent(project)}/builds`, { kind, ...config });
 export const getBuild = (id: string) => api.get<Build>(`/api/builds/${id}`);
 export const cancelBuild = (id: string) => api.post<{ cancelled: boolean }>(`/api/builds/${id}/cancel`);
 export const deleteBuild = (id: string) => api.delete<void>(`/api/builds/${id}`);

@@ -41,6 +41,7 @@ function FindingCard({ finding }: { finding: ConnectionFinding }) {
         next: next ? next.title : undefined,
       });
       queryClient.invalidateQueries({ queryKey: keys.connection });
+      queryClient.invalidateQueries({ queryKey: ["doctor"] });
     },
   });
   const tone = TONES[finding.severity] ?? TONES.info;
@@ -107,14 +108,18 @@ function FindingCard({ finding }: { finding: ConnectionFinding }) {
  * invisible looks identical to no phone at all, so the explanation has to come
  * before the instructions rather than after a failed scan.
  */
-export function ConnectionPanel() {
-  const { data, isLoading } = useQuery({ queryKey: keys.connection, queryFn: getConnection });
+export function ConnectionPanel({ findings: provided }: { findings?: ConnectionFinding[] } = {}) {
+  const { data, isLoading } = useQuery({
+    queryKey: keys.connection,
+    queryFn: getConnection,
+    enabled: provided === undefined,
+  });
 
-  if (isLoading) {
+  if (provided === undefined && isLoading) {
     return <Spinner label="Checking device connections" />;
   }
 
-  const findings = data?.findings ?? [];
+  const findings = provided ?? data?.findings ?? [];
   if (!findings.length) {
     return (
       <Card className="flex items-center gap-2 border-[var(--color-success)]/40 p-3 text-sm text-[var(--color-success)]">

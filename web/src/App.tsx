@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { lazy, useCallback, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { getAuth, keys } from "@/api/queries";
@@ -8,19 +8,22 @@ import { Spinner } from "@/components/ui";
 import { ActiveDeviceProvider } from "@/hooks/useActiveDevice";
 import { useDeviceEvents } from "@/hooks/useDeviceEvents";
 import { LiveContext } from "@/hooks/useLive";
-import { BuildsPage } from "@/pages/Builds";
-import { ConnectPage } from "@/pages/Connect";
-import { DashboardPage } from "@/pages/Dashboard";
-import { DeviceDetailPage } from "@/pages/DeviceDetail";
-import { DevicesPage } from "@/pages/Devices";
 import { LoginPage } from "@/pages/Login";
-import { ProjectDetailPage } from "@/pages/ProjectDetail";
-import { ProjectsPage } from "@/pages/Projects";
-import { RunPage } from "@/pages/Run";
-import { RunsPage } from "@/pages/Runs";
-import { SettingsPage } from "@/pages/Settings";
 import { SetupPage } from "@/pages/Setup";
-import { SystemPage } from "@/pages/System";
+
+// Route pages load on demand, keeping the first paint focused on the shell and
+// the page actually being opened.
+const DashboardPage = lazy(() => import("@/pages/Dashboard").then((module) => ({ default: module.DashboardPage })));
+const DevicesPage = lazy(() => import("@/pages/Devices").then((module) => ({ default: module.DevicesPage })));
+const DeviceDetailPage = lazy(() => import("@/pages/DeviceDetail").then((module) => ({ default: module.DeviceDetailPage })));
+const ConnectPage = lazy(() => import("@/pages/Connect").then((module) => ({ default: module.ConnectPage })));
+const ProjectsPage = lazy(() => import("@/pages/Projects").then((module) => ({ default: module.ProjectsPage })));
+const ProjectDetailPage = lazy(() => import("@/pages/ProjectDetail").then((module) => ({ default: module.ProjectDetailPage })));
+const BuildsPage = lazy(() => import("@/pages/Builds").then((module) => ({ default: module.BuildsPage })));
+const RunsPage = lazy(() => import("@/pages/Runs").then((module) => ({ default: module.RunsPage })));
+const RunPage = lazy(() => import("@/pages/Run").then((module) => ({ default: module.RunPage })));
+const SystemPage = lazy(() => import("@/pages/System").then((module) => ({ default: module.SystemPage })));
+const SettingsPage = lazy(() => import("@/pages/Settings").then((module) => ({ default: module.SettingsPage })));
 
 export default function App() {
   const auth = useQuery({ queryKey: keys.auth, queryFn: getAuth });

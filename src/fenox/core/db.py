@@ -14,7 +14,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATION_1 = """
 CREATE TABLE settings (
@@ -87,6 +87,13 @@ CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
 """
 
 
+_MIGRATION_3 = """
+ALTER TABLE sessions ADD COLUMN web_hostname TEXT NOT NULL DEFAULT '0.0.0.0';
+ALTER TABLE sessions ADD COLUMN web_port INTEGER NOT NULL DEFAULT 8090;
+ALTER TABLE sessions ADD COLUMN extra_defines TEXT NOT NULL DEFAULT '[]';
+"""
+
+
 def _apply_migration_1(conn: sqlite3.Connection) -> None:
     conn.executescript(_MIGRATION_1)
 
@@ -95,9 +102,14 @@ def _apply_migration_2(conn: sqlite3.Connection) -> None:
     conn.executescript(_MIGRATION_2)
 
 
+def _apply_migration_3(conn: sqlite3.Connection) -> None:
+    conn.executescript(_MIGRATION_3)
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _apply_migration_1),
     (2, _apply_migration_2),
+    (3, _apply_migration_3),
 ]
 
 

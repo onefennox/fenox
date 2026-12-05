@@ -216,10 +216,13 @@ class Store:
     def upsert_session(self, session: dict) -> None:
         self.db.execute(
             "INSERT INTO sessions (id, project, device, mode, status, pid, argv, cwd, vm_service, devtools, "
-            "exit_code, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "exit_code, started_at, ended_at, web_hostname, web_port, extra_defines) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET status = excluded.status, pid = excluded.pid, "
             "vm_service = excluded.vm_service, devtools = excluded.devtools, "
-            "exit_code = excluded.exit_code, ended_at = excluded.ended_at",
+            "exit_code = excluded.exit_code, ended_at = excluded.ended_at, "
+            "web_hostname = excluded.web_hostname, web_port = excluded.web_port, "
+            "extra_defines = excluded.extra_defines",
             (
                 session["id"],
                 session["project"],
@@ -234,16 +237,28 @@ class Store:
                 session.get("exit_code"),
                 session["started_at"],
                 session.get("ended_at"),
+                session.get("web_hostname") or "0.0.0.0",
+                session.get("web_port") or 8090,
+                json.dumps(session.get("extra_defines") or []),
             ),
         )
 
     def session(self, session_id: str) -> dict | None:
         row = self.db.query_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
-        return dict(row) if row else None
+        if not row:
+            return None
+        result = dict(row)
+        result["extra_defines"] = json.loads(result.get("extra_defines") or "[]")
+        return result
 
     def sessions(self, limit: int = 100) -> list[dict]:
         rows = self.db.query("SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?", (limit,))
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["extra_defines"] = json.loads(item.get("extra_defines") or "[]")
+            result.append(item)
+        return result
 
     def append_run_event(self, session_id: str, stream: str, line: str) -> None:
         self.db.execute(

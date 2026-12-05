@@ -1,0 +1,23 @@
+# Fenox CI Quality Gates — manual only, so it never delays device work.
+name: Fenox CI Quality Gates
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: fenox-ci-manual
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Backend & device regression tests
+    runs-on: [self-hosted, openship, ci]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Run tests in Python 3.12
+        run: |
+          docker run --rm -v "$PWD:/app" -w /app python:3.12-slim \
+            bash -lc "pip install -q -e '.[dev]' && python -m pytest -q"

@@ -76,6 +76,9 @@ export interface Project {
   socket_local?: string;
   socket_remote?: string;
   additional_ports?: string[];
+  web_hostname?: string;
+  web_port?: string;
+  extra_defines?: string[];
   backend?: { path: string; cmd: string };
   package?: string;
 }
@@ -88,6 +91,9 @@ export interface Run {
   device: string;
   serial: string | null;
   mode: "local" | "remote";
+  web_hostname?: string;
+  web_port?: number;
+  extra_defines?: string[];
   status: RunStatus;
   pid: number | null;
   vm_service: string | null;
@@ -231,14 +237,30 @@ export interface ToolCheck {
 
 export interface DoctorReport {
   platform: { linux: boolean; wsl: boolean; macos: boolean };
-  adb: { windows_exe: string | null; server_port: number };
+  adb: {
+    windows_exe: string | null;
+    server_port: number;
+    active_port?: number | null;
+    version?: string | null;
+  };
   tools: ToolCheck[];
   notes: { tone: string; text: string }[];
+  findings?: ConnectionFinding[];
+  connected?: string[];
+  ok?: boolean;
+  required_missing?: string[];
 }
 
 export interface ToolsReport {
   os: string;
-  adb: { client: string | null; server: string | null; candidates: string[]; env: Record<string, string | null> };
+  adb: {
+    client: string | null;
+    server: string | null;
+    candidates: string[];
+    env: Record<string, string | null>;
+    port?: number;
+    detected_port?: number | null;
+  };
   flutter: { path: string | null; candidates: string[]; env: Record<string, string | null> };
   scrcpy: { binary: string | null; version: string | null; server: string | null };
 }
@@ -274,22 +296,6 @@ export interface ConnectionReport {
   adb_version: string;
 }
 
-export interface BrowserDevice {
-  id: string;
-  label: string;
-  width: number;
-  height: number;
-}
-
-export interface BrowserStatus {
-  available: boolean;
-  running: boolean;
-  url: string;
-  device: string;
-  error: string;
-  devices: BrowserDevice[];
-}
-
 /** One build run and the artifact it produced. */
 export interface Build {
   id: string;
@@ -308,12 +314,20 @@ export interface Build {
   path: string;
   /** False for an AAB, which is a Play upload rather than something a phone installs. */
   installable: boolean;
+  config?: {
+    mode: "local" | "remote";
+    api_url: string;
+    socket_url: string;
+    extra_defines: string[];
+  };
 }
 
 export interface BuildKind {
   id: string;
   label: string;
   hint: string;
+  mode: "local" | "remote";
+  installable: boolean;
 }
 
 export interface BuildList {

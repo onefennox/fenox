@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from ...core import devices, phone, toolbox
+from ...core import devices, host, phone, toolbox
 from ..security import require_owner
 
 router = APIRouter(prefix="/api/devices", tags=["toolbox"], dependencies=[Depends(require_owner)])
@@ -117,7 +117,10 @@ def record_screen(request: Request, device_id: str, seconds: int = 10) -> Respon
         data = toolbox.record(_serial(request, device_id), seconds)
     except (TimeoutError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return Response(content=data, media_type="video/mp4")
+    host.ensure_output_dirs()
+    capture = host.output_dirs()["record"] / f"{device_id}-{int(time.time())}.mp4"
+    capture.write_bytes(data)
+    return Response(content=data, media_type="video/mp4", headers={"X-Capture-Path": str(capture)})
 
 
 # -- apps ------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, AppWindow, FolderOpen, Gauge, Globe, Info, MonitorSmartphone, SlidersHorizontal, Smartphone } from "lucide-react";
+import { Activity, AppWindow, ChevronLeft, FolderOpen, Gauge, Info, MonitorSmartphone, SlidersHorizontal, Smartphone } from "lucide-react";
 import { useEffect } from "react";
 import { Link, useParams } from "react-router-dom";
 
@@ -14,7 +14,6 @@ import { FilesPanel } from "./device/FilesPanel";
 import { OverviewPanel } from "./device/OverviewPanel";
 import { PhonePanel } from "./device/PhonePanel";
 import { ScreenInputPanel } from "./device/ScreenInputPanel";
-import { WebPanel } from "./device/WebPanel";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams();
@@ -48,39 +47,43 @@ export function DeviceDetailPage() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="rounded-xl border border-[var(--color-border)] bg-gradient-to-r from-[var(--color-panel)] to-[var(--color-surface)] p-3 sm:p-4">
-        <Link to="/devices" className="mb-2 inline-flex text-xs text-[var(--color-muted)] hover:text-[var(--color-text)]">
-          &larr; All devices
-        </Link>
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border)] bg-[var(--color-panel-hover)] text-[var(--color-accent)]">
-            <Smartphone size={21} />
+    <div className="space-y-3">
+      <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/devices"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-panel-hover)] hover:text-[var(--color-text)]"
+            aria-label="All devices"
+            title="All devices"
+          >
+            <ChevronLeft size={15} />
+          </Link>
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel-hover)] text-[var(--color-accent)]">
+            <Smartphone size={17} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <StatusDot online={device.online} disabled={device.disabled} />
-              <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--color-text)]">{device.id}</h1>
+              <h1 className="truncate text-base font-semibold tracking-tight text-[var(--color-text)]">{device.id}</h1>
               {device.online ? <Badge tone="accent">Online</Badge> : <Badge tone="warn">Offline</Badge>}
+              <span className="truncate text-[11px] text-[var(--color-muted)]">
+                {device.model ?? "Android device"} · {device.type ?? "Unknown connection"}
+              </span>
             </div>
-            <p className="mt-1 truncate text-sm text-[var(--color-muted)]">
-              {device.model ?? "Android device"} <span className="px-1 text-[var(--color-border)]">•</span> {device.type ?? "Unknown connection"}
-              {device.serial ? <><span className="px-1 text-[var(--color-border)]">•</span>{device.serial}</> : null}
-            </p>
+            {device.serial ? <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--color-subtle)]">{device.serial}</p> : null}
           </div>
           {!device.online && !device.disabled ? (
-            <Button variant="secondary" onClick={() => connect.mutate()} disabled={connect.isPending}>
+            <Button size="sm" variant="secondary" onClick={() => connect.mutate()} disabled={connect.isPending}>
               {connect.isPending ? "Connecting…" : "Connect"}
             </Button>
           ) : null}
         </div>
-        {connect.error ? <p className="mt-3 text-xs text-[var(--color-danger)]">{(connect.error as Error).message}</p> : null}
+        {connect.error ? <p className="mt-2 text-xs text-[var(--color-danger)]">{(connect.error as Error).message}</p> : null}
       </div>
 
       <Tabs
         tabs={[
           { id: "overview", label: "Overview", icon: <Info size={16} />, render: () => <OverviewPanel device={device} /> },
-          { id: "web", label: "Web", icon: <Globe size={16} />, render: () => <WebPanel /> },
           { id: "screen", label: "Remote control", icon: <MonitorSmartphone size={16} />, render: () => <ScreenInputPanel device={device} /> },
           { id: "apps", label: "Apps", icon: <AppWindow size={16} />, render: () => <AppsPanel device={device} /> },
           { id: "files", label: "Files", icon: <FolderOpen size={16} />, render: () => <FilesPanel device={device} /> },

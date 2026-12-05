@@ -119,9 +119,14 @@ def create_app(data_dir: Path | str | None = None, store: Store | None = None) -
         index = web_dir / "index.html"
         root = web_dir.resolve()
 
+        def index_response() -> FileResponse:
+            # The shell references hashed assets. Revalidate it so a rebuild is
+            # visible on a normal refresh instead of serving yesterday's app.
+            return FileResponse(index, headers={"Cache-Control": "no-cache, must-revalidate"})
+
         @app.get("/", include_in_schema=False)
         async def index_page() -> FileResponse:
-            return FileResponse(index)
+            return index_response()
 
         @app.get("/{path:path}", include_in_schema=False)
         async def spa_fallback(request: Request, path: str):
@@ -133,7 +138,7 @@ def create_app(data_dir: Path | str | None = None, store: Store | None = None) -
             candidate = (root / path).resolve()
             if path and candidate.is_file() and root in candidate.parents:
                 return FileResponse(candidate)
-            return FileResponse(index)
+            return index_response()
 
     return app
 
