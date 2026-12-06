@@ -13,7 +13,7 @@ import time
 
 from . import host
 
-DEFAULT_SERVER_PORT = 5038
+DEFAULT_SERVER_PORT = 5037
 
 # Remember the shell's original value so the doctor can explain a mismatch.
 SHELL_ADB_PORT = os.environ.get("ANDROID_ADB_SERVER_PORT")
@@ -30,6 +30,7 @@ def configure_environment(port: int | None = None) -> int:
     """Point this process and every child at the adb server holding the devices."""
     resolved = port or detect_port()
     os.environ["ANDROID_ADB_SERVER_PORT"] = str(resolved)
+    os.environ["ADB_SERVER_SOCKET"] = f"tcp:127.0.0.1:{resolved}"
     return resolved
 
 
@@ -237,6 +238,26 @@ def connect(ip: str, port: str | int) -> tuple[bool, str]:
     text = result.stdout or result.stderr
     ok = any(token in text.lower() for token in ("connected", "already connected"))
     return ok, text
+
+
+def state(serial: str) -> str:
+    result = _run(["-s", serial, "get-state"], timeout=6)
+    text = ((result.stdout or "") + (result.stderr or "")).strip()
+    return text.splitlines()[0].strip() if text else ""
+
+
+def reconnect(serial: str) -> tuple[bool, str]:
+    """Drop a stale transport and open it again. Wireless serials only.
+
+    A phone that slept leaves a transport behind: adb still lists it, and every
+    command fails with "device offline". Disconnecting first is what makes the
+    second connect real instead of a no-op.
+    """
+    if ":" not in serial:
+        return False, "not a network transport"
+    _run(["disconnect", serial], timeout=6)
+    host_part, port = serial.rsplit(":", 1)
+    return connect(host_part, port)
 
 
 def mdns_port(ip: str) -> str | None:

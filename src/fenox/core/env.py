@@ -29,7 +29,7 @@ from . import host
 # name -> (purpose, required by Fenox, how to install it, how to check the version)
 TOOLS: dict[str, tuple[str, bool, str | None, list[str]]] = {
     "adb": ("Talk to Android devices over USB and wireless", True, "android-tools-adb", ["version"]),
-    "scrcpy": ("Screen mirroring and control", True, "scrcpy", ["--version"]),
+    "scrcpy": ("Local scrcpy (Fenox uses its own pinned server)", False, "scrcpy", ["--version"]),
     "flutter": ("Build and run Flutter apps", True, None, ["--version"]),
     "ffmpeg": ("Recording and media conversion", False, "ffmpeg", ["-version"]),
     "tmux": ("Multi-device run sessions and backends", False, "tmux", ["-V"]),

@@ -12,7 +12,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import adb, connect
-from .host import run_cmd
 from .log import get_logger
 
 log = get_logger("devices")
@@ -31,8 +30,14 @@ def is_enabled(info: dict) -> bool:
     return not info.get("disabled", False)
 
 
-def _administer(serial: str, command: str) -> str:
-    return run_cmd(f"timeout 5 adb -s {serial} {command}")
+def _administer(serial: str, command: str, timeout: int = 5) -> str:
+    """One shell command through the shared adb layer.
+
+    Never a bare `adb` from PATH: that ignores the configured binary and the
+    server port the phone is actually connected to, so a perfectly online phone
+    renders as a page full of question marks.
+    """
+    return adb.shell(serial, command, timeout=timeout)
 
 
 def telemetry(serial: str, force: bool = False) -> dict:
@@ -43,35 +48,50 @@ def telemetry(serial: str, force: bool = False) -> dict:
     data: dict[str, object] = {
         "battery": "?", "charging": None, "screen": "?", "android": "?", "storage": "?", "app": "?", "model": "?",
     }
-    try:
-        for line in _administer(serial, "shell dumpsys battery").splitlines():
-            line = line.strip()
-            if line.startswith("level:"):
-                data["battery"] = line.split(":", 1)[1].strip()
-            elif line.startswith("status:"):
-                data["charging"] = line.split(":", 1)[1].strip() == "2"
-        for line in _administer(serial, "shell dumpsys power").splitlines():
-            if "mWakefulness=" in line:
-                value = line.split("mWakefulness=")[1].split(" ")[0].strip()
-                data["screen"] = "On" if value == "Awake" else "Off"
-                break
-        data["android"] = _administer(serial, "shell getprop ro.build.version.release").strip() or "?"
-        for line in _administer(serial, "shell df /data 2>/dev/null").splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and parts[0] != "Filesystem":
-                data["storage"] = parts[4]
-                break
-        import re
 
-        for line in _administer(serial, "shell dumpsys activity activities 2>/dev/null").splitlines():
-            if "topResumedActivity" in line or "mFocusedApp" in line:
-                match = re.search(r"ActivityRecord\{[^}]*\s+[^/]+/([^}\s]+)", line)
-                if match:
-                    data["app"] = match.group(1).split(".")[-1]
-                    break
-        data["model"] = _administer(serial, "shell getprop ro.product.model").strip() or "?"
+    # Independent probes run together: over a wireless link each round trip is
+    # hundreds of milliseconds, and seven sequential ones are what turned a
+    # healthy phone into "?" placeholders.
+    probes = {
+        "battery": "dumpsys battery",
+        "power": "dumpsys power",
+        "android": "getprop ro.build.version.release",
+        "storage": "df /data 2>/dev/null",
+        "activity": "dumpsys activity activities 2>/dev/null",
+        "model": "getprop ro.product.model",
+    }
+    try:
+        with ThreadPoolExecutor(max_workers=len(probes)) as pool:
+            results = dict(zip(probes, pool.map(lambda cmd: _administer(serial, cmd), probes.values())))
     except Exception:
-        pass
+        results = {}
+
+    for line in (results.get("battery") or "").splitlines():
+        line = line.strip()
+        if line.startswith("level:"):
+            data["battery"] = line.split(":", 1)[1].strip()
+        elif line.startswith("status:"):
+            data["charging"] = line.split(":", 1)[1].strip() == "2"
+    for line in (results.get("power") or "").splitlines():
+        if "mWakefulness=" in line:
+            value = line.split("mWakefulness=")[1].split(" ")[0].strip()
+            data["screen"] = "On" if value == "Awake" else "Off"
+            break
+    data["android"] = (results.get("android") or "").strip() or "?"
+    for line in (results.get("storage") or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[0] != "Filesystem":
+            data["storage"] = parts[4]
+            break
+    import re
+
+    for line in (results.get("activity") or "").splitlines():
+        if "topResumedActivity" in line or "mFocusedApp" in line:
+            match = re.search(r"ActivityRecord\{[^}]*\s+[^/]+/([^}\s]+)", line)
+            if match:
+                data["app"] = match.group(1).split(".")[-1]
+                break
+    data["model"] = (results.get("model") or "").strip() or "?"
     _telemetry_cache[serial] = {"ts": now, "data": data}
     return data
 
@@ -126,6 +146,47 @@ def live_serial(store, alias: str, connected: list[str] | None = None) -> str | 
     if not ip:
         return None
     return next((d for d in connected if ip in d), None)
+
+
+def revive(store, alias: str) -> tuple[str | None, str]:
+    """A serial that will actually accept a command, plus a reason when not.
+
+    `adb devices` can list a phone that no longer answers: the transport is
+    still there but the phone slept or changed network. One disconnect/connect
+    fixes that; if it does not, the caller gets words the owner can act on
+    instead of adb's "device offline".
+    """
+    info = store.device(alias) or {}
+    kind = str(info.get("type") or "wireless")
+    where = str(info.get("ip") or info.get("serial") or alias)
+    last = ""
+    for attempt in range(2):
+        serial = resolve_serial(store, alias)
+        if serial:
+            state = adb.state(serial)
+            if state == "device":
+                return serial, ""
+            last = state or last
+            if attempt == 0 and kind != "usb":
+                adb.reconnect(serial)
+                time.sleep(2.5)
+                continue
+        elif attempt == 0 and kind != "usb":
+            time.sleep(1.0)
+            continue
+        break
+    if kind == "usb":
+        hint = f"{alias} ({where}) is not answering on USB — check the cable and the phone's authorisation prompt"
+    elif kind == "emulator":
+        hint = f"{alias} is an emulator that is not running — start it, then press Connect"
+    else:
+        hint = (
+            f"{alias} ({where}) is registered but not reachable — wake the phone, keep it on the same Wi-Fi, "
+            "and check that its wireless debugging port is still open"
+        )
+    if last and last != "device":
+        hint += f" (adb says: {last})"
+    return None, hint
 
 
 def resolve_serial(store, alias: str) -> str | None:

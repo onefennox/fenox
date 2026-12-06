@@ -273,7 +273,7 @@ def _register_device(client, alias="phone", **extra):
 
 def test_install_pushes_the_artifact_to_the_device(client, monkeypatch):
     _register_device(client)
-    monkeypatch.setattr(builds_module.devices, "resolve_serial", lambda store, alias, connected=None: "SERIAL")
+    monkeypatch.setattr(builds_module.devices, "revive", lambda store, alias: ("SERIAL", ""))
     installed = {}
     monkeypatch.setattr(
         builds_module.toolbox, "install_apk",
@@ -306,7 +306,7 @@ def test_an_aab_is_refused_with_the_reason(client, monkeypatch):
 
 def test_install_reports_a_device_that_is_not_connected(client, monkeypatch):
     _register_device(client)
-    monkeypatch.setattr(builds_module.devices, "resolve_serial", lambda store, alias, connected=None: None)
+    monkeypatch.setattr(builds_module.devices, "revive", lambda store, alias: (None, "phone is not connected"))
 
     build_id = _make_build(client)
     response = client.post(f"/api/builds/{build_id}/install", json={"device": "phone"})
@@ -339,7 +339,7 @@ def test_install_rejects_a_build_that_has_not_finished(client, monkeypatch):
 
 def test_install_reports_a_device_that_refuses(client, monkeypatch):
     _register_device(client)
-    monkeypatch.setattr(builds_module.devices, "resolve_serial", lambda store, alias, connected=None: "SERIAL")
+    monkeypatch.setattr(builds_module.devices, "revive", lambda store, alias: ("SERIAL", ""))
     monkeypatch.setattr(builds_module.toolbox, "install_apk", lambda serial, path: (False, "INSTALL_FAILED_INSUFFICIENT_STORAGE"))
 
     build_id = _make_build(client)

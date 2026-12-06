@@ -7,13 +7,13 @@ lets macOS and Windows be added later without touching callers.
 """
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-
 
 def detect_os() -> str:
     """One of linux, wsl, macos, windows (or the raw platform string)."""
@@ -358,6 +358,37 @@ def flutter_candidates(configured: str | None = None, project: str | None = None
 def find_flutter(configured: str | None = None, project: str | None = None) -> str | None:
     for candidate in flutter_candidates(configured, project):
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+# --- Java ------------------------------------------------------------------
+
+def java_home() -> str | None:
+    """A usable JAVA_HOME, or None.
+
+    The current value wins when it is a real directory. An invalid one is the
+    worst case: Gradle fails with "JAVA_HOME is set to an invalid directory" and
+    nothing else in the run explains it. Rather than pass a broken value
+    through, drop it and use the best JDK actually installed.
+    """
+    current = os.environ.get("JAVA_HOME", "").strip()
+    if current and os.path.isdir(current):
+        return current
+    candidates: list[str] = []
+    for pattern in ("/usr/lib/jvm/*", "/opt/java/*", "/usr/java/*"):
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+    for root in (
+        "~/Android Studio/jbr",
+        "/opt/android-studio/jbr",
+        "/usr/local/android-studio/jbr",
+        "~/.jdks/*",
+        "~/.sdkman/candidates/java/current",
+    ):
+        expanded = os.path.expanduser(root)
+        candidates.extend(sorted(glob.glob(expanded), reverse=True))
+    for candidate in candidates:
+        if os.path.isdir(candidate) and os.path.isfile(os.path.join(candidate, "bin", "java")):
             return candidate
     return None
 
