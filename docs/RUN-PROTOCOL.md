@@ -109,16 +109,44 @@ confirm the installed app is the one we built.
 ```
 if a live session exists for (project, device):
         -> navigate to it; Reload/Restart already work        (0 upload)
-elif installed app matches apk_sha256 and is running:
-        -> flutter attach --machine                            (~2 s)
-elif installed app matches apk_sha256 but is not running:
-        -> adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1
-        -> flutter attach --machine                            (~2 s)
+elif installed app matches apk_sha256 and has a live VM service:
+        -> flutter attach --machine                            (~4 s, measured)
+elif installed app matches apk_sha256 but was launched by the phone (no VM service):
+        -> adb shell am start -n <pkg>/<activity> --ez enable-dart-profiling true
+        -> flutter attach --machine                            (~4 s, 0 upload)
 elif apk exists for the current tree (hash matches):
         -> flutter run --machine --use-application-binary <apk> (upload once)
 else:
         -> flutter run --machine                               (build + upload)
 ```
+
+**Verified on the deployed box (Android 10, RTT 1.3 s, no upload):**
+
+```
+daemon.connected  version 0.6.1
+app.start         launchMode "attach"
+app.debugPort     ws://127.0.0.1:43647/MIwSfcEeqv4=/ws
+app.devTools      http://127.0.0.1:43647/…/devtools/?uri=…
+app.progress      "Syncing files to device CPH2021…" → finished
+app.started       appId 1504dcf5-…
+→ app.restart {"fullRestart": false}
+app.progress      "Performing hot reload…" → finished
+result            {"code": 0, "message": "Reloaded 0 libraries"}
+total             "Reloaded 0 libraries in 4,159ms (compile 33 ms, reassemble 2604 ms)"
+```
+
+**A critical detail this proved:** an app started from the launcher has **no VM
+service**, so `flutter attach` waits forever (`Waiting for a connection from
+Flutter on …`). Launching the *same installed APK* through adb with
+`--ez enable-dart-profiling true` makes it print
+
+```
+I flutter : The Dart VM service is listening on http://127.0.0.1:35683/R7lanEnz7hc=/
+```
+
+and attach then completes. So the no-upload path is: **launch with profiling →
+attach**, never a rebuild. (A `flutter run` launch enables the service implicitly,
+which is why attach works after any run.)
 
 **Why this is the whole fix:** hot reload compiles a kernel and pushes it through
 the VM service. The APK never moves again. The first install is the only time the
