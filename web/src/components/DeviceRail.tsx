@@ -105,6 +105,7 @@ function DevicePicker({
 
 function DeviceScreenPane({ device, onBack }: { device: Device; onBack: () => void }) {
   const queryClient = useQueryClient();
+  const [streaming, setStreaming] = useState(false);
   const [phase, setPhase] = useState<MirrorPhase>("connecting");
   const [error, setError] = useState("");
   const [aspect, setAspect] = useState(9 / 19.5);
@@ -132,7 +133,7 @@ function DeviceScreenPane({ device, onBack }: { device: Device; onBack: () => vo
           <div className="truncate text-sm font-medium text-white">{device.id}</div>
           <div className="truncate text-xs text-[var(--color-muted)]">{device.model ?? "Android device"}</div>
         </div>
-        {online && phase === "live" ? <Badge tone="accent">live</Badge> : null}
+        {online && streaming ? <Badge tone="accent">live</Badge> : null}
         <Link to={`/devices/${encodeURIComponent(device.id)}`} className="text-xs text-[var(--color-accent)] hover:underline">
           Open
         </Link>
@@ -142,13 +143,22 @@ function DeviceScreenPane({ device, onBack }: { device: Device; onBack: () => vo
         <div className="flex w-full flex-col items-center justify-center gap-3">
           <div className="w-full max-w-[340px]">
             <PhoneFrame power={online} slim maxWidth={340} aspect={online && phase === "live" ? aspect : 9 / 19.5}>
-              {online && !unavailable ? (
+              {online && !unavailable && streaming ? (
                 <MirrorStream
                   deviceId={device.id}
                   onPhaseChange={setPhase}
                   onError={setError}
                   onSizeChange={(width, height) => setAspect(width / height)}
                 />
+              ) : online && !unavailable ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
+                  <p className="text-[11px] text-[var(--color-muted)]">
+                    The live screen is off by default: streaming a phone over a relayed link costs bandwidth.
+                  </p>
+                  <Button size="sm" variant="secondary" onClick={() => setStreaming(true)}>
+                    Show screen
+                  </Button>
+                </div>
               ) : online ? (
                 <p className="px-4 text-center text-[11px] text-[var(--color-warning)]">Mirroring unavailable: {mirror.data?.reason}</p>
               ) : null}
@@ -157,7 +167,7 @@ function DeviceScreenPane({ device, onBack }: { device: Device; onBack: () => vo
           <DeviceQuickRail deviceId={device.id} online={online} />
         </div>
 
-        {online && phase !== "live" ? (
+        {online && streaming && phase !== "live" ? (
           <p className="text-xs text-[var(--color-muted)]">
             {phase === "error" ? error || "Unavailable" : "Connecting to the screen…"}
           </p>

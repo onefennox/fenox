@@ -83,7 +83,18 @@ export interface Project {
   package?: string;
 }
 
-export type RunStatus = "starting" | "running" | "stopping" | "stopped" | "finished" | "crashed" | "lost";
+export type RunStatus =
+  | "starting"
+  | "building"
+  | "installing"
+  | "running"
+  | "restarting"
+  | "stopping"
+  | "stopped"
+  | "finished"
+  | "failed"
+  | "crashed"
+  | "lost";
 
 export interface Run {
   id: string;
@@ -94,6 +105,9 @@ export interface Run {
   web_hostname?: string;
   web_port?: number;
   extra_defines?: string[];
+  launch?: "run" | "attach";
+  reason?: string;
+  progress?: string;
   status: RunStatus;
   pid: number | null;
   vm_service: string | null;

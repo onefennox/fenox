@@ -124,6 +124,64 @@ export function DashboardPage() {
         </div>
       </div>
 
+      {online.length === 0 || projectCount === 0 ? (
+        <Card className="p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold">Get started</h2>
+              <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                Three steps from nothing to your app running on a phone.
+              </p>
+            </div>
+            <Badge tone="accent">first run</Badge>
+          </div>
+          <ol className="space-y-1.5">
+            {[
+              {
+                done: online.length > 0,
+                title: "Connect a phone",
+                detail: online.length > 0 ? `${online.length} phone online` : "Wireless debugging needs nothing installed.",
+                href: "/connect",
+              },
+              {
+                done: projectCount > 0,
+                title: "Add a Flutter project",
+                detail: projectCount > 0 ? `${projectCount} project registered` : "Point Fenox at the folder; it detects the rest.",
+                href: "/projects",
+              },
+              {
+                done: false,
+                title: "Press Run and keep the session open",
+                detail: "The first install is the slow part. After that, Update app takes seconds.",
+                href: "/projects",
+              },
+            ].map((step, index) => (
+              <li key={step.title}>
+                <Link
+                  to={step.href}
+                  className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-border)] px-2.5 py-2 transition-colors hover:bg-[var(--color-panel-hover)]"
+                >
+                  <span
+                    className={cn(
+                      "grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-medium",
+                      step.done
+                        ? "bg-[var(--color-success)]/15 text-[var(--color-success)]"
+                        : "bg-[var(--color-elevated)] text-[var(--color-muted)]",
+                    )}
+                  >
+                    {step.done ? "✓" : index + 1}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm text-[var(--color-text)]">{step.title}</span>
+                    <span className="block truncate text-[11px] text-[var(--color-muted)]">{step.detail}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      ) : null}
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Devices online" value={online.length} tone={online.length ? "success" : "default"} />
         <Stat label="Registered devices" value={list.length} />

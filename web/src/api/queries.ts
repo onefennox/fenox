@@ -100,8 +100,24 @@ export const scanProjects = (path?: string) =>
 
 export const listRuns = () => api.get<{ runs: Run[] }>("/api/runs");
 export const getRun = (id: string) => api.get<Run>(`/api/runs/${id}`);
-export const startRun = (project: string, device: string, mode: "local" | "remote", webHostname = "0.0.0.0", webPort = 8090, extraDefines: string[] = []) =>
-  api.post<Run>("/api/runs", { project, device, mode, web_hostname: webHostname, web_port: webPort, extra_defines: extraDefines });
+export const startRun = (
+  project: string,
+  device: string,
+  mode: "local" | "remote",
+  webHostname = "0.0.0.0",
+  webPort = 8090,
+  extraDefines: string[] = [],
+  strategy: "auto" | "attach" | "attach_relaunched" | "install" = "auto",
+) =>
+  api.post<Run>("/api/runs", {
+    project,
+    device,
+    mode,
+    web_hostname: webHostname,
+    web_port: webPort,
+    extra_defines: extraDefines,
+    strategy,
+  });
 export const startBatchRun = (
   project: string,
   mode: "local" | "remote",

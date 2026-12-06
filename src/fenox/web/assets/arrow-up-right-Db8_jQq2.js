@@ -1,6 +1,0 @@
-import{e as o}from"./index-B4t6W_f4.js";/**
- * @license lucide-react v1.47.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */const e={name:"arrow-up-right",size:24,node:[["path",{d:"M7 7h10v10",key:"1tivn9"}],["path",{d:"M7 17 17 7",key:"1vkiza"}]]};e.node;const a=o(e);export{a as A};
