@@ -395,6 +395,11 @@ WS     /ws/events                      devices / projects / sessions / telemetry
 
 This is what makes Fenox real, so it gets the most design attention.
 
+> **Amendment (proposed):** `docs/RUN-PROTOCOL.md` replaces the signal-based
+> control path below with `flutter run --machine` JSON-RPC, adds run-vs-attach,
+> a hardened preflight, deadlines and supervision. Where the two disagree, the
+> amendment wins; the section below is kept for rationale and as the fallback.
+
 `flutter run` supports `--pid-file <f>` and, once handlers are installed, responds
 to **SIGUSR1 = hot reload** and **SIGUSR2 = hot restart**. Verified on this
 machine. That is Flutter's own supported control path — not stdin scraping, not
