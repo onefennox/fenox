@@ -156,9 +156,9 @@ def install_build(request: Request, build_id: str, body: InstallRequest) -> dict
     if entry is None:
         raise HTTPException(status_code=404, detail="unknown device")
 
-    serial = devices.resolve_serial(store, body.device)
+    serial, note = devices.revive(store, body.device)
     if serial is None:
-        raise HTTPException(status_code=409, detail=f"device '{body.device}' is not connected")
+        raise HTTPException(status_code=409, detail=note or f"device '{body.device}' is not connected")
 
     ok, detail = toolbox.install_apk(serial, str(path))
     if not ok:
