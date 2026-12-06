@@ -19,6 +19,13 @@ class RunCreate(BaseModel):
     web_hostname: str = "0.0.0.0"
     web_port: int = 8090
     extra_defines: list[str] = []
+    #: Force a build + install even when the app is already on the device. The
+    #: default reuses what is installed and attaches, which uploads nothing.
+    force_install: bool = False
+    #: Escalation step: "auto" (run, supports reload and restart), "attach"
+    #: (connect to a running app; reload only), "attach_relaunched" (restart the
+    #: installed app with profiling first) or "install" (reuse the debug APK).
+    strategy: Literal["auto", "attach", "attach_relaunched", "install"] = "auto"
 
 
 class RunBatch(BaseModel):
@@ -41,8 +48,16 @@ def list_runs(request: Request) -> dict:
 
 @router.post("", status_code=201)
 def start_run(request: Request, body: RunCreate) -> dict:
+    serial, note = devices.revive(request.app.state.store, body.device)
+    if serial is None:
+        # Refusing here, in words the owner can act on, beats starting a run
+        # that dies three seconds later inside `flutter run`.
+        raise HTTPException(status_code=409, detail=note)
     try:
-        session = _manager(request).start(body.project, body.device, body.mode, body.web_hostname, body.web_port, body.extra_defines)
+        session = _manager(request).start(
+            body.project, body.device, body.mode, body.web_hostname, body.web_port,
+            body.extra_defines, force_install=body.force_install, strategy=body.strategy,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

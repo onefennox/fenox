@@ -8,30 +8,50 @@ from fenox.core.config import Store
 from fenox.core.sessions import SessionManager
 
 FAKE_FLUTTER = """#!/usr/bin/env python3
-import os, signal, sys, time
+import json, os, signal, sys, time
 
 argv = sys.argv
-pid_file = argv[argv.index("--pid-file") + 1]
+attach = "attach" in argv
+app_id = "fake-app-1"
 
 
-def on_reload(signum, frame):
-    print("Reloaded 1 of 1 libraries", flush=True)
+def send(message):
+    print(json.dumps([message]), flush=True)
 
 
-def on_restart(signum, frame):
-    print("Restarting application", flush=True)
+def event(name, params):
+    send({"event": name, "params": params})
 
 
-signal.signal(signal.SIGUSR1, on_reload)
-signal.signal(signal.SIGUSR2, on_restart)
+event("daemon.connected", {"version": "0.6.1", "pid": os.getpid()})
+event("app.start", {"appId": app_id, "deviceId": "emulator-5554",
+                    "launchMode": "attach" if attach else "run", "mode": "debug"})
+event("app.progress", {"appId": app_id, "id": "0", "progressId": "build",
+                       "message": "Running Gradle task 'assembleDebug'...", "finished": False})
+event("app.progress", {"appId": app_id, "id": "0", "progressId": "build", "finished": True})
+event("app.progress", {"appId": app_id, "id": "1", "progressId": "install",
+                       "message": "Installing build/app/outputs/flutter-apk/app-debug.apk...", "finished": False})
+event("app.started", {"appId": app_id})
+event("app.debugPort", {"appId": app_id, "port": 12345, "wsUri": "ws://127.0.0.1:12345/AbCdEf/ws"})
+event("app.devTools", {"appId": app_id, "uri": "http://127.0.0.1:12345/AbCdEf/devtools/"})
+event("app.log", {"appId": app_id, "log": "Launching lib/main.dart on device in debug mode..."})
 
-with open(pid_file, "w") as handle:
-    handle.write(str(os.getpid()))
-
-print("Launching lib/main.dart on device in debug mode...", flush=True)
-print("The Dart VM service is listening on http://127.0.0.1:12345/AbCdEf/", flush=True)
-while True:
-    time.sleep(0.2)
+for line in sys.stdin:
+    try:
+        messages = json.loads(line)
+    except ValueError:
+        continue
+    for message in messages:
+        method = message.get("method")
+        identifier = message.get("id")
+        if method == "app.restart":
+            full = bool((message.get("params") or {}).get("fullRestart"))
+            send({"id": identifier,
+                  "result": {"code": 0,
+                             "message": "Restarted application" if full else "Reloaded 1 of 1 libraries"}})
+        elif method == "app.stop":
+            send({"id": identifier, "result": True})
+            sys.exit(0)
 """
 
 
@@ -80,7 +100,7 @@ def test_session_runs_reloads_and_stops(tmp_path, monkeypatch):
     assert _wait_for(lambda: "Reloaded 1 of 1 libraries" in "\n".join(session.transcript()))
 
     assert session.restart() is True
-    assert _wait_for(lambda: "Restarting application" in "\n".join(session.transcript()))
+    assert _wait_for(lambda: "Restarted application" in "\n".join(session.transcript()))
 
     session.stop()
     assert _wait_for(lambda: not session.is_active())
@@ -90,6 +110,7 @@ def test_session_runs_reloads_and_stops(tmp_path, monkeypatch):
 
 def test_session_records_history(tmp_path, monkeypatch):
     _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "revive", lambda store, alias: ("emulator-5554", ""))
     monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
 
     store = Store(tmp_path).load()
@@ -121,6 +142,7 @@ def test_run_routes_start_control_and_stop(tmp_path, monkeypatch):
     from fenox.server.app import create_app
 
     _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "revive", lambda store, alias: ("emulator-5554", ""))
     monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
 
     app = create_app(data_dir=tmp_path / "data")
@@ -158,22 +180,45 @@ def test_start_rejects_an_unreachable_device(tmp_path, monkeypatch):
         raise AssertionError("expected a ValueError")
 
 
+def test_install_says_how_big_the_upload_is(tmp_path, monkeypatch):
+    """A bare "Installing..." over a slow link is indistinguishable from a hang."""
+    from fenox.core import runplan
+
+    _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "revive", lambda store, alias: ("emulator-5554", ""))
+    monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
+    store = Store(tmp_path).load()
+    _project(store, tmp_path)
+
+    apk = tmp_path / "demo" / runplan.DEBUG_APK
+    apk.parent.mkdir(parents=True, exist_ok=True)
+    apk.write_bytes(b"x" * (3 * 1024 * 1024))
+
+    manager = SessionManager(store)
+    session = manager.start("demo", "phone", "local")
+    assert _wait_for(lambda: any("Uploading 3 MB" in line for line in session.transcript()))
+    session.stop()
+    assert _wait_for(lambda: not session.is_active())
+
+
 def test_session_start_failure_is_visible_in_the_terminal(tmp_path, monkeypatch):
     _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "revive", lambda store, alias: ("emulator-5554", ""))
     monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
 
-    class BrokenIO:
-        def start(self):
-            raise OSError("pty unavailable")
+    from fenox.core import machine
 
-    monkeypatch.setattr("fenox.core.sessions.session_io.create_io", lambda *args, **kwargs: BrokenIO())
+    def explode(self):
+        raise OSError("pty unavailable")
+
+    monkeypatch.setattr(machine.MachineRun, "start", explode, raising=True)
     store = Store(tmp_path).load()
     _project(store, tmp_path)
     manager = SessionManager(store)
 
     session = manager.start("demo", "phone", "local")
-    assert session.status == "crashed"
-    assert "Could not start Flutter: pty unavailable" in "\n".join(session.transcript())
+    assert session.status == "failed"
+    assert "could not start Flutter: pty unavailable" in "\n".join(session.transcript())
     assert manager.get(session.id) is None
 
 
@@ -208,6 +253,7 @@ def test_batch_run_preserves_launch_configuration_in_history(tmp_path, monkeypat
     from fenox.server.app import create_app
 
     _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "revive", lambda store, alias: ("emulator-5554", ""))
     monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
 
     app = create_app(data_dir=tmp_path / "data")
