@@ -57,7 +57,7 @@ class Session:
     def __init__(self, manager: SessionManager, session_id: str, project_id: str, entry: dict,
                  device_id: str | None, serial: str, mode: str, plan: runplan.Plan,
                  web_hostname: str = "0.0.0.0", web_port: int = 8090,
-                 extra_defines: list[str] | None = None, fallback=None):
+                 extra_defines: list[str] | None = None, fallback=None, strategy: str = "auto"):
         self.manager = manager
         self.id = session_id
         self.project = project_id
@@ -66,6 +66,7 @@ class Session:
         self.serial = serial
         self.mode = mode
         self.plan = plan
+        self.strategy = strategy
         self.argv = list(plan.argv)
         self.web_hostname = web_hostname
         self.web_port = web_port
@@ -91,6 +92,9 @@ class Session:
         self._lock = threading.RLock()
         self._partial = ""
         self._stop_requested = False
+        self._install_started_at: float | None = None
+        self._install_mb: float | None = None
+        self._eta_logged = False
         self._log_path = os.path.join(manager.state_dir, session_id, "output.log")
         self._run: MachineRun | None = None
 
@@ -146,7 +150,12 @@ class Session:
         elapsed = int(self.plan.deadline)
         if self.launch == "attach" and self._fallback is not None and not self._fallback_used:
             self._fallback_used = True
-            self._on_line("stdout", f"Attach did not connect within {elapsed}s — installing instead.")
+            if self.strategy == "auto":
+                note = (f"No VM service within {elapsed}s — the app is running without "
+                        f"profiling. Relaunching it so it can be attached to.")
+            else:
+                note = f"Still no VM service {elapsed}s after relaunching — installing instead."
+            self._on_line("stdout", note)
             self.status = "failed"
             self.error = f"attach timed out after {elapsed}s"
             self.ended_at = _now()
@@ -155,7 +164,7 @@ class Session:
             try:
                 self._fallback()
             except Exception as exc:  # the fallback reports its own failures
-                self._on_line("stderr", f"could not fall back to a run: {exc}")
+                self._on_line("stderr", f"could not escalate to the next attempt: {exc}")
             self._shutdown_transport()
             return
         self.status = "failed"
@@ -180,6 +189,7 @@ class Session:
         elif event == "app.started":
             self.app_id = str(params.get("appId") or self.app_id or "")
             self.exit_code = None
+            self._note_install_finished()
             self._set_status("running")
             self._on_line("stdout", f"The app is running ({self.launch}).")
         elif event == "app.progress":
@@ -229,6 +239,52 @@ class Session:
         if self.status != "running":
             self._set_status(wanted)
         self._on_line("stdout", message)
+        if wanted == "installing":
+            self._note_install_started()
+
+    def _note_install_started(self) -> None:
+        """Say how big the upload is and how long it should take.
+
+        A bare "Installing..." over a slow link is indistinguishable from a hang.
+        The size is known from the APK and the rate is learned per device, so the
+        estimate improves with use instead of being a guess.
+        """
+        if self._eta_logged or self.launch != "run":
+            return
+        self._eta_logged = True
+        self._install_started_at = time.time()
+        size = 0.0
+        if self.plan.apk and os.path.isfile(self.plan.apk):
+            size = os.path.getsize(self.plan.apk) / (1024 * 1024)
+        self._install_mb = size or None
+        if not size:
+            return
+        rate = self._device_rate()
+        minutes = size / max(rate, 0.05) / 60
+        self._on_line("stdout", f"Uploading {size:.0f} MB to {self.device} — "
+                                f"about {minutes:.0f} min at {rate:.1f} MB/s on this link.")
+
+    def _device_rate(self) -> float:
+        try:
+            return float(self.manager.store.settings.get(f"device_rate.{self.serial}") or 1.0)
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _note_install_finished(self) -> None:
+        if not self._install_started_at or not self._install_mb:
+            return
+        elapsed = max(time.time() - self._install_started_at, 0.1)
+        measured = self._install_mb / elapsed
+        previous = self._device_rate()
+        # A light EWMA: one slow install should not redefine the link forever.
+        rate = round((previous * 0.6) + (measured * 0.4), 2)
+        try:
+            self.manager.store.settings[f"device_rate.{self.serial}"] = rate
+        except Exception:
+            pass
+        self._on_line("stdout", f"Installed {self._install_mb:.0f} MB in {elapsed:.0f}s "
+                                f"({measured:.1f} MB/s).")
+        self._install_started_at = None
 
     def _set_status(self, status: str) -> None:
         if self.status in ("stopped", "exited", "failed", "crashed", "finished", "lost"):
@@ -404,7 +460,7 @@ class SessionManager:
 
     def start(self, project_id: str, device_id: str, mode: str = "local", web_hostname: str = "0.0.0.0",
               web_port: int = 8090, extra_defines: list[str] | None = None,
-              force_install: bool = False) -> Session:
+              force_install: bool = False, strategy: str = "auto") -> Session:
         entry = self.store.project(project_id)
         if entry is None:
             raise KeyError(f"unknown project: {project_id}")
@@ -426,21 +482,27 @@ class SessionManager:
         assert flutter_bin is not None
         plan = runplan.decide(
             flutter_bin, entry, serial, settings, mode,
-            web_hostname, web_port, extra_defines, force_install=force_install,
+            web_hostname, web_port, extra_defines, force_install=force_install, strategy=strategy,
         )
 
         session_id = f"{project_id}-{device_id}-{int(time.time() * 1000) % 100000000}"
+        # Escalation is explicit: try attach without touching the app, then a
+        # relaunch with profiling, then a real install. Each step says why it is
+        # happening in the transcript, so a slow start is never a mystery.
         fallback: Callable[[], None] | None = None
         if plan.is_attach:
-            def _install_instead() -> None:
-                self.start(project_id, device_id, mode, web_hostname, web_port, extra_defines, force_install=True)
+            next_strategy = "attach_relaunched" if strategy == "auto" else "install"
 
-            fallback = _install_instead
+            def _escalate() -> None:
+                self.start(project_id, device_id, mode, web_hostname, web_port, extra_defines,
+                           strategy=next_strategy)
+
+            fallback = _escalate
 
         session = Session(
             self, session_id, project_id, entry, device_id, serial, mode, plan,
             web_hostname=web_hostname, web_port=web_port, extra_defines=extra_defines,
-            fallback=fallback,
+            fallback=fallback, strategy=strategy,
         )
         with self._lock:
             self._active[session_id] = session

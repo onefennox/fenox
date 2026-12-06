@@ -51,19 +51,38 @@ def test_attaches_when_the_app_is_already_installed(tmp_path, monkeypatch):
     assert "launched" not in calls  # already running: no need to start it
 
 
-def test_launches_with_profiling_before_attaching_to_a_stopped_app(tmp_path, monkeypatch):
+def test_auto_attaches_without_touching_a_running_app(tmp_path, monkeypatch):
+    """Pressing Run must not wipe the screen a developer is already looking at."""
     project = _project(tmp_path)
     entry = {"path": str(project)}
-    launched = []
+    touched = []
     monkeypatch.setattr(runplan, "installed", lambda serial, package: True)
-    monkeypatch.setattr(runplan, "running", lambda serial, package: False)
+    monkeypatch.setattr(runplan, "running", lambda serial, package: True)
     monkeypatch.setattr(runplan, "launch_with_profiling",
-                        lambda serial, package: (launched.append(package), (True, ""))[1])
+                        lambda serial, package: (touched.append(package), (True, ""))[1])
 
     plan = runplan.decide("/opt/flutter/bin/flutter", entry, "serial", {}, "local")
 
     assert plan.launch == "attach"
+    assert plan.deadline == runplan.ATTACH_QUICK_S
+    assert touched == []  # the app was left exactly as it was
+
+
+def test_the_second_attempt_relaunches_with_profiling(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    entry = {"path": str(project)}
+    launched = []
+    monkeypatch.setattr(runplan, "installed", lambda serial, package: True)
+    monkeypatch.setattr(runplan, "launch_with_profiling",
+                        lambda serial, package: (launched.append(package), (True, ""))[1])
+
+    plan = runplan.decide("/opt/flutter/bin/flutter", entry, "serial", {}, "local",
+                          strategy="attach_relaunched")
+
+    assert plan.launch == "attach"
+    assert plan.deadline == runplan.ATTACH_RETRY_S
     assert launched == ["com.example.demo"]
+    assert "relaunched" in plan.reason
 
 
 def test_installs_when_the_app_is_absent(tmp_path, monkeypatch):

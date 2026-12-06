@@ -178,6 +178,26 @@ def test_start_rejects_an_unreachable_device(tmp_path, monkeypatch):
         raise AssertionError("expected a ValueError")
 
 
+def test_install_says_how_big_the_upload_is(tmp_path, monkeypatch):
+    """A bare "Installing..." over a slow link is indistinguishable from a hang."""
+    from fenox.core import runplan
+
+    _install_fake_flutter(tmp_path, monkeypatch)
+    monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")
+    store = Store(tmp_path).load()
+    _project(store, tmp_path)
+
+    apk = tmp_path / "demo" / runplan.DEBUG_APK
+    apk.parent.mkdir(parents=True, exist_ok=True)
+    apk.write_bytes(b"x" * (3 * 1024 * 1024))
+
+    manager = SessionManager(store)
+    session = manager.start("demo", "phone", "local")
+    assert _wait_for(lambda: any("Uploading 3 MB" in line for line in session.transcript()))
+    session.stop()
+    assert _wait_for(lambda: not session.is_active())
+
+
 def test_session_start_failure_is_visible_in_the_terminal(tmp_path, monkeypatch):
     _install_fake_flutter(tmp_path, monkeypatch)
     monkeypatch.setattr(devices, "resolve_serial", lambda store, alias: "emulator-5554")

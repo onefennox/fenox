@@ -30,7 +30,11 @@ from . import flutter as flutter_module
 DEBUG_APK = "build/app/outputs/flutter-apk/app-debug.apk"
 
 #: An attach should be quick or not happen at all; a build is allowed to be slow.
-ATTACH_DEADLINE_S = 90.0
+#: The first attempt does not touch the app: if it is already attached-capable we
+#: keep the developer's screen exactly as it is.
+ATTACH_QUICK_S = 25.0
+#: After a deliberate relaunch with profiling, give the app time to boot.
+ATTACH_RETRY_S = 60.0
 BUILD_DEADLINE_S = 20 * 60.0
 
 _APPLICATION_ID = re.compile(r'applicationId\s*=?\s*["\']([A-Za-z0-9_.]+)["\']')
@@ -150,8 +154,21 @@ def decide(
     web_port: int = 8090,
     extra_defines: list[str] | None = None,
     force_install: bool = False,
+    strategy: str = "auto",
 ) -> Plan:
-    """Choose attach or install for this project on this device."""
+    """Choose attach or install for this project on this device.
+
+    `strategy` makes the escalation explicit instead of hiding it in retries:
+
+    * `auto` — attach if installed, **without touching the app**. A developer who
+      presses Run on a project they are already using keeps the screen they are
+      on.
+    * `attach_relaunched` — we already know the app has no VM service, so relaunch
+      it with profiling and attach. This is the second attempt, and it is the
+      only one that restarts the app.
+    * `install` — build and install. Used when neither attach worked, and when the
+      developer asks for it.
+    """
     project_path = os.path.expanduser(str(entry.get("path") or ""))
 
     if serial == "web-server":
@@ -166,39 +183,47 @@ def decide(
 
     package = application_id(project_path)
 
-    if force_install:
+    if strategy == "install" or force_install:
+        apk = apk_path(project_path)
         return Plan(
             launch="run",
             argv=flutter_module.machine_argv(
                 flutter_bin, entry, serial, mode, web_hostname, web_port, extra_defines,
-                use_binary=str(apk_path(project_path)) if apk_path(project_path).is_file() else None,
+                use_binary=str(apk) if apk.is_file() else None,
             ),
             reason="install requested explicitly",
             deadline=BUILD_DEADLINE_S,
+            apk=str(apk) if apk.is_file() else None,
         )
 
+    absent_reason = f"{package or 'the app'} is not installed — first run installs it"
+
     if package and installed(serial, package):
-        # Restart it with profiling even when it looks like it is already
-        # running: a launcher-started process has no VM service, and attaching
-        # to it would wait out the whole deadline before falling back.
-        launch_with_profiling(serial, package)
-        argv = flutter_module.machine_argv(
-            flutter_bin, entry, serial, mode, web_hostname, web_port, extra_defines,
-            attach=True,
-        )
+        if strategy == "attach_relaunched":
+            launch_with_profiling(serial, package)
+            reason = f"relaunched {package} with profiling so it can be attached to"
+            deadline = ATTACH_RETRY_S
+        else:
+            reason = f"{package} is already installed — attaching, nothing to upload"
+            deadline = ATTACH_QUICK_S
         return Plan(
             launch="attach",
-            argv=argv,
-            reason=f"{package} is already installed — attaching, nothing to upload",
-            deadline=ATTACH_DEADLINE_S,
+            argv=flutter_module.machine_argv(
+                flutter_bin, entry, serial, mode, web_hostname, web_port, extra_defines,
+                attach=True,
+            ),
+            reason=reason,
+            deadline=deadline,
             apk=str(apk_path(project_path)) if apk_path(project_path).is_file() else None,
         )
 
+    apk = apk_path(project_path)
     return Plan(
         launch="run",
         argv=flutter_module.machine_argv(
             flutter_bin, entry, serial, mode, web_hostname, web_port, extra_defines,
         ),
-        reason=f"{package or 'the app'} is not installed — first run installs it",
+        reason=absent_reason,
         deadline=BUILD_DEADLINE_S,
+        apk=str(apk) if apk.is_file() else None,
     )
