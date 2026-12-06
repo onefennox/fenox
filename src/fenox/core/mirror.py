@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -170,6 +171,9 @@ class MirrorSession:
         self._sock: socket.socket | None = None
         self._pump: threading.Thread | None = None
         self._log: IO[bytes] | None = None
+        self._server_log: IO[bytes] | None = None
+        self._server_log_path: Path | None = None
+        self._stopping = threading.Event()
         self._port = 0
         # First ffmpeg fragment (ftyp + moov + first moof). Replayed to a viewer
         # that connects after the initial one, otherwise MSE starts mid-stream.
@@ -205,34 +209,60 @@ class MirrorSession:
             if "1 file pushed" not in pushed:
                 raise RuntimeError(pushed.strip() or "could not push the scrcpy server to the device")
 
-        self._listener = socket.socket()
-        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._listener.bind(("127.0.0.1", 0))
-        self._listener.listen(1)
-        self._listener.settimeout(10)
-        self._port = self._listener.getsockname()[1]
-        self._adb(["reverse", f"localabstract:{SOCKET_NAME}", f"tcp:{self._port}"], timeout=30)
-
         binary = host.adb_client()
         if binary is None:
-            self.stop()
             raise RuntimeError("adb was not found")
-        self._server = subprocess.Popen(
-            [binary, "-P", str(_port_arg()), "-s", self.serial, "shell",
-             f"CLASSPATH={SERVER_REMOTE_PATH}", "app_process", "/",
-             "com.genymobile.scrcpy.Server", *server_args(self.version)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-        )
 
-        try:
-            self._sock, _ = self._listener.accept()
-        except OSError as exc:
+        log_dir = self.data_dir / "mirror"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        self._server_log_path = log_dir / f"{self.path}.scrcpy.log"
+        self._server_log = open(self._server_log_path, "wb")
+
+        # The server has to boot a JVM on the phone and open a socket back to
+        # us. Ten seconds is not enough when the phone is busy installing an
+        # app, and the failure looked like a black screen with "timed out".
+        timeout = float(os.environ.get("FENOX_MIRROR_ACCEPT_TIMEOUT", "30"))
+        last_error = ""
+        for attempt in range(2):
+            self._listener = socket.socket()
+            self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self._listener.bind(("127.0.0.1", 0))
+            self._listener.listen(1)
+            self._listener.settimeout(timeout)
+            self._port = self._listener.getsockname()[1]
+            self._adb(["reverse", f"localabstract:{SOCKET_NAME}", f"tcp:{self._port}"], timeout=30)
+            self._server = subprocess.Popen(
+                [binary, "-P", str(_port_arg()), "-s", self.serial, "shell",
+                 f"CLASSPATH={SERVER_REMOTE_PATH}", "app_process", "/",
+                 "com.genymobile.scrcpy.Server", *server_args(self.version)],
+                stdout=subprocess.DEVNULL, stderr=self._server_log, stdin=subprocess.DEVNULL,
+            )
+            try:
+                self._sock, _ = self._listener.accept()
+                last_error = ""
+                break
+            except OSError as exc:
+                last_error = str(exc)
+                if self._server is not None:
+                    try:
+                        self._server.terminate()
+                        self._server.wait(timeout=5)
+                    except Exception:
+                        pass
+                    self._server = None
+            finally:
+                if self._listener is not None:
+                    self._listener.close()
+                    self._listener = None
+            if attempt == 0:
+                time.sleep(1.0)
+        if self._sock is None:
+            detail = self._server_log_tail()
             self.stop()
-            raise RuntimeError(f"the scrcpy server did not connect back: {exc}") from exc
-        finally:
-            if self._listener is not None:
-                self._listener.close()
-                self._listener = None
+            raise RuntimeError(
+                f"the scrcpy server did not connect back ({last_error or 'timed out'})"
+                + (f": {detail}" if detail else "")
+            )
 
         # Sniff the first bytes for the SPS so the browser knows the codec.
         first = self._sock.recv(65536)
@@ -300,6 +330,26 @@ class MirrorSession:
         except Exception:  # noqa: BLE001
             pass
 
+    def _server_log_tail(self, limit: int = 400) -> str:
+        """The last thing the scrcpy server said, for the error message.
+
+        A mirror that fails silently is the worst outcome: the owner sees a
+        black rectangle and has nothing to act on. The server's own output is
+        the only place the reason exists.
+        """
+        if self._server_log is not None:
+            try:
+                self._server_log.flush()
+            except (OSError, ValueError):
+                pass
+        if self._server_log_path is None:
+            return ""
+        try:
+            text = self._server_log_path.read_text(errors="replace").strip()
+        except OSError:
+            return ""
+        return text[-limit:]
+
     def _pump_socket(self) -> None:
         sock = self._sock
         ffmpeg = self._ffmpeg
@@ -320,24 +370,41 @@ class MirrorSession:
                 pass
 
     def read(self, size: int = 65536) -> bytes:
-        """The next fragment of MP4 from ffmpeg, or b"" when it ends."""
+        """The next fragment of MP4 from ffmpeg, or b"" when it ends or stops.
+
+        A plain blocking read is what made shutdown hang: the mirror thread sat
+        in `read()` while uvicorn waited for it forever. Polling the pipe with a
+        short timeout lets `stop()` end the read promptly.
+        """
         if self._ffmpeg is None or self._ffmpeg.stdout is None:
             return b""
         stream = self._ffmpeg.stdout
-        read = getattr(stream, "read1", None) or stream.read
         try:
-            chunk = read(size)
+            fd = stream.fileno()
         except (OSError, ValueError):
             return b""
-        if chunk and not self._init:
-            self._init = chunk
-        return chunk
+        while not self._stopping.is_set():
+            try:
+                ready, _, _ = select.select([fd], [], [], 0.5)
+            except (OSError, ValueError):
+                return b""
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, size)
+            except (OSError, ValueError):
+                return b""
+            if chunk and not self._init:
+                self._init = chunk
+            return chunk
+        return b""
 
     def initial(self) -> bytes:
         """The fMP4 initialization fragment for a viewer connecting later."""
         return self._init
 
     def stop(self) -> None:
+        self._stopping.set()
         if self._sock is not None:
             try:
                 self._sock.close()

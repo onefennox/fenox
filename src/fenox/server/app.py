@@ -83,6 +83,9 @@ def create_app(data_dir: Path | str | None = None, store: Store | None = None) -
             app.state.sessions.shutdown()
             for session in list(app.state.mirrors.values()):
                 session.stop()
+            # The embedded browser is a Chromium child process. Leaving it
+            # running is what made a restart linger for a minute.
+            await app.state.browser.stop()
 
     app = FastAPI(
         title="Fenox",
