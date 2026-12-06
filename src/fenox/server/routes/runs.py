@@ -19,6 +19,9 @@ class RunCreate(BaseModel):
     web_hostname: str = "0.0.0.0"
     web_port: int = 8090
     extra_defines: list[str] = []
+    #: Force a build + install even when the app is already on the device. The
+    #: default reuses what is installed and attaches, which uploads nothing.
+    force_install: bool = False
 
 
 class RunBatch(BaseModel):
@@ -42,7 +45,10 @@ def list_runs(request: Request) -> dict:
 @router.post("", status_code=201)
 def start_run(request: Request, body: RunCreate) -> dict:
     try:
-        session = _manager(request).start(body.project, body.device, body.mode, body.web_hostname, body.web_port, body.extra_defines)
+        session = _manager(request).start(
+            body.project, body.device, body.mode, body.web_hostname, body.web_port,
+            body.extra_defines, force_install=body.force_install,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
